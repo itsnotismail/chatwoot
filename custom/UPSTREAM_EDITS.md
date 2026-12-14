@@ -42,6 +42,8 @@ These lines are unchanged upstream code. If upstream removes or renames one, the
 | `Account.include_mod_with('Concerns::Account')` (`account.rb:238`) | `Custom::Concerns::Account`, which adds `has_one :comvor_saml_setting` |
 | `AccountUser.prepend_mod_with('AccountUser')` (`account_user.rb:93`) | `Custom::AccountUser`: inbox push flags |
 | `Message.prepend_mod_with('Message')` (`message.rb:466`), `Conversation.prepend_mod_with('Conversation')` (`conversation.rb:361`) | `Custom::Message` and `Custom::Conversation`: merchant takeover |
+| `ActivityMessageHandler.prepend_mod_with('ActivityMessageHandler')` (`activity_message_handler.rb:110`) | `Custom::ActivityMessageHandler`: names "Comvor", not the agent bot, in the activity lines of a change the bot makes as the system (`Comvor::ActivityActor`, a no-AI plan's hand-off). It overrides the private `determine_user_name`, `create_assignee_change_activity` and `create_team_change_activity` (the last two from `AssigneeActivityMessageHandler` and `TeamActivityMessageHandler`): if upstream renames any, rename the override. Spec: `spec/custom/requests/comvor_activity_actor_spec.rb`. |
+| `Api::V1::Accounts::ConversationsController.prepend_mod_with(...)` (`conversations_controller.rb:238`) | `Custom::Api::V1::Accounts::ConversationsController#toggle_status`: an agent bot's `comvor_actor=system` runs the toggle as the system (same spec). |
 | `config/initializers/01_inject_enterprise_edition_module.rb` (`each_extension_for`) | Every `Custom::` module. `ChatwootApp.custom?` adds `custom` to the extensions after `enterprise`, so ours is prepended last and comes first in the ancestor chain. |
 
 ### Mechanisms inside `custom/` (no upstream line)
