@@ -93,6 +93,65 @@ RSpec.describe DeviseOverrides::SessionsController, type: :controller do
       expect(owner.reload.provider).to eq('email')
     end
 
+    it 'converts for good: the Chatwoot password alone no longer signs in' do
+      stub_request(:post, verify_url).to_return(
+        { status: 200, body: { ok: true, totp_required: false }.to_json },
+        { status: 200, body: { ok: false, totp_required: false }.to_json }
+      )
+      sign_in_as
+
+      sign_in_as(password: chatwoot_password)
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(a_request(:post, verify_url)).to have_been_made.twice
+    end
+
+    it 'finds the owner whatever the case and padding of the email' do
+      stub_verify({ ok: true, totp_required: false })
+
+      sign_in_as(email: "  #{owner.email.upcase} ")
+
+      expect(response).to have_http_status(:success)
+      expect(owner.reload.provider).to eq('saml')
+    end
+
+    it 'converts nobody the portal cannot be reached for, and answers as for an unknown email' do
+      stub_request(:post, verify_url).to_timeout
+
+      sign_in_as
+      unreachable = refusal
+
+      expect(unreachable).to eq(unknown_email_refusal)
+      expect(owner.reload.provider).to eq('email')
+    end
+
+    it 'does not convert an inactive owner' do
+      stub_verify({ ok: true, totp_required: false })
+      owner.update!(confirmed_at: nil)
+
+      sign_in_as
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(owner.reload.provider).to eq('email')
+    end
+
+    it 'converts a member of one SSO account and one other account' do
+      stub_verify({ ok: true, totp_required: false })
+      create(:account_user, user: owner, account: create(:account))
+
+      sign_in_as
+
+      expect(response).to have_http_status(:success)
+      expect(owner.reload.provider).to eq('saml')
+    end
+
+    it 'answers a blank password as for an unknown email' do
+      sign_in_as(password: '')
+      blank = refusal
+
+      expect(blank).to eq(unknown_email_refusal)
+    end
+
     it 'leaves a user of another provider to upstream' do
       owner.update!(provider: 'google')
 

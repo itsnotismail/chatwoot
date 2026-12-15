@@ -80,7 +80,7 @@ module Custom::DeviseOverrides::SessionsController
     user = User.from_email(params[:email].to_s.strip) if params[:email].present?
     return nil if user.nil? || user.provider != 'email' || user.valid_password?(params[:password].to_s)
 
-    user if user.account_ids.intersect?(Comvor::SamlSso.configured_account_ids)
+    user if user.accounts.any? { |account| Comvor::SamlSso.configured_for?(account) }
   end
 
   def comvor_sign_in_with_portal_password(user)
