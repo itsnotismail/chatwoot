@@ -21,7 +21,7 @@ comvor-api forwards `?app=` from the portal's `POST /portal/api/v1/workspace/mob
 
 | Env | Meaning |
 |---|---|
-| `ANDROID_BUNDLE_ID`, `ANDROID_SHA256_CERT_FINGERPRINT` | upstream's single statement, unchanged (the official app) |
+| `ANDROID_BUNDLE_ID`, `ANDROID_SHA256_CERT_FINGERPRINT` | upstream's single statement (the official app), served only when both are set: blank, Google reports it as malformed |
 | `COMVOR_AGENT_ANDROID_SHA256_CERT_FINGERPRINTS` | comma-separated SHA-256 fingerprints for `com.comvor.agent`: upload key, Play App Signing key (exists only after the Play app is created), optionally a debug key. Unset or no valid value: no Comvor Agent statement. Values that are not `AA:BB:...` (32 bytes) are dropped. |
 
 Fingerprints are public, not secrets. Print one with `keytool -list -v -keystore <keystore>` (SHA256 line) or copy it from Play Console > App integrity. Verify on a device with `adb shell pm get-app-links com.comvor.agent` (wants `verified` for `chat.comvor.com`); verification needs the file on a public HTTPS host.

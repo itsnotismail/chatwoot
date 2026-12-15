@@ -3,8 +3,10 @@
 # The statements /.well-known/assetlinks.json serves, which let Android
 # verify https App Links (chat.comvor.com/app/...) for an app.
 #
-# The first statement is upstream's, unchanged: ANDROID_BUNDLE_ID with the
-# one ANDROID_SHA256_CERT_FINGERPRINT. Comvor Agent gets its own statement
+# The first statement is upstream's: ANDROID_BUNDLE_ID with the one
+# ANDROID_SHA256_CERT_FINGERPRINT. Unlike upstream it is served only when
+# both are set: blank, it is a statement with an empty package name, which
+# Google's checker reports as malformed. Comvor Agent gets its own statement
 # when COMVOR_AGENT_ANDROID_SHA256_CERT_FINGERPRINTS lists any fingerprints,
 # comma-separated, because one app needs several: the upload key, Play App
 # Signing's key (known only once the Play app exists) and a debug key.
@@ -18,7 +20,13 @@ module Comvor::AndroidAssetLinks
   module_function
 
   def statements
-    [statement(ENV.fetch('ANDROID_BUNDLE_ID', nil).to_s, [ENV.fetch('ANDROID_SHA256_CERT_FINGERPRINT', nil).to_s])] + comvor_agent_statements
+    official_app_statements + comvor_agent_statements
+  end
+
+  def official_app_statements
+    package_name = ENV.fetch('ANDROID_BUNDLE_ID', nil).to_s
+    fingerprint = ENV.fetch('ANDROID_SHA256_CERT_FINGERPRINT', nil).to_s
+    package_name.blank? || fingerprint.blank? ? [] : [statement(package_name, [fingerprint])]
   end
 
   def comvor_agent_fingerprints
