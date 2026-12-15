@@ -7,7 +7,8 @@
 #
 # Shares account_saml_settings with enterprise's model while enterprise is
 # present. Creating a row converts nobody: users become provider 'saml' one
-# at a time, at their first SSO sign-in. Deleting it puts the account's
+# at a time, at their first SSO sign-in or their first portal-verified
+# password sign-in (Custom::DeviseOverrides::SessionsController). Deleting it puts the account's
 # users back on password sign-in (Comvor::SamlProviderResetJob).
 class Comvor::SamlSetting < ApplicationRecord
   include Comvor::SamlIdpPin
