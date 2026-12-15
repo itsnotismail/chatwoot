@@ -75,11 +75,10 @@ module Custom::DeviseOverrides::SessionsController
   end
 
   def comvor_unconverted_portal_user_signing_in
-    return nil unless Comvor::PortalPasswordVerifier.enabled? && Comvor::SamlSso.available?
+    return nil unless Comvor::PortalPasswordVerifier.enabled?
 
-    password = params[:password].to_s
     user = User.from_email(params[:email].to_s.strip) if params[:email].present?
-    return nil if user.nil? || user.provider != 'email' || password.blank? || user.valid_password?(password)
+    return nil if user.nil? || user.provider != 'email' || user.valid_password?(params[:password].to_s)
 
     user if user.account_ids.intersect?(Comvor::SamlSso.configured_account_ids)
   end
