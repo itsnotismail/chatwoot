@@ -13,6 +13,8 @@
 #   every inbox and gets push alerts for new conversations and for new
 #   messages in their assigned ones. Only then: an owner who later removes
 #   someone from an inbox is not overridden.
+# - a suspended account (a workspace being deleted) refuses every sign-in,
+#   so a sign-in that started before the closure cannot recreate a member.
 class Comvor::SamlUserBuilder
   class AuthenticationFailed < StandardError
     def initialize(msg = I18n.t('auth.saml.authentication_failed'))
@@ -34,6 +36,9 @@ class Comvor::SamlUserBuilder
 
   def perform
     raise AuthenticationFailed if @email.blank?
+    # A suspended account is a workspace being deleted: never recreate a
+    # member its closure removed (comvor-api account deletion).
+    raise AuthenticationFailed unless @account.active?
 
     user = User.from_email(@email)
     user ? convert_member(user) : create_member
