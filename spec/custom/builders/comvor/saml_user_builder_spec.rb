@@ -20,6 +20,27 @@ RSpec.describe Comvor::SamlUserBuilder do
   end
 
   describe '#perform' do
+    # A workspace being deleted is suspended before its staff are removed
+    # (comvor-api account-deletion close effects). A SAML assertion or a
+    # mobile-link mint issued before that, completing after, must not
+    # recreate a removed member: their user would outlive the erasure.
+    context 'when the account is suspended' do
+      before { account.update!(status: :suspended) }
+
+      it 'refuses an unknown email and creates nothing' do
+        expect { refused { builder.perform } }.not_to change(User, :count)
+        expect { builder.perform }.to raise_error(described_class::AuthenticationFailed)
+        expect(AccountUser.where(account: account).count).to eq(0)
+      end
+
+      it 'refuses an existing member' do
+        user = create(:user, email: email)
+        create(:account_user, account: account, user: user)
+
+        expect { builder.perform }.to raise_error(described_class::AuthenticationFailed)
+      end
+    end
+
     context 'when user does not exist' do
       it 'creates a new user' do
         expect { builder.perform }.to change(User, :count).by(1)
