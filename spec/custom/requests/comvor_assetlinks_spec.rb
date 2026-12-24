@@ -42,6 +42,16 @@ RSpec.describe 'GET /.well-known/assetlinks.json (Comvor)', type: :request do
     end
   end
 
+  it 'serves no statement for the official app while ANDROID_BUNDLE_ID or its fingerprint is blank' do
+    with_modified_env(ANDROID_BUNDLE_ID: nil, ANDROID_SHA256_CERT_FINGERPRINT: nil, COMVOR_AGENT_ANDROID_SHA256_CERT_FINGERPRINTS: upload_key) do
+      expect(statements.map { |statement| statement['target']['package_name'] }).to eq(['com.comvor.agent'])
+    end
+    with_modified_env(ANDROID_BUNDLE_ID: 'com.chatwoot.app', ANDROID_SHA256_CERT_FINGERPRINT: '',
+                      COMVOR_AGENT_ANDROID_SHA256_CERT_FINGERPRINTS: nil) do
+      expect(statements).to eq([])
+    end
+  end
+
   it 'adds no Comvor Agent statement when every value is invalid' do
     with_modified_env(COMVOR_AGENT_ANDROID_SHA256_CERT_FINGERPRINTS: 'not-a-key') do
       expect(target_for('com.comvor.agent')).to be_nil
