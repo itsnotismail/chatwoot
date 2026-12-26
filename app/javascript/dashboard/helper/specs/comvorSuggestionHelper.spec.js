@@ -1,0 +1,274 @@
+import { readFileSync, readdirSync } from 'fs';
+import {
+  changesToSend,
+  formatMinor,
+  hasSomethingToSend,
+  isCorrected,
+  joinTextParts,
+  noticeLook,
+  openEdit,
+  readCard,
+  splitTokens,
+} from '../comvorSuggestionHelper';
+
+const FOLDER = 'spec/fixtures/comvor_suggestions';
+const fixture = name => JSON.parse(readFileSync(`${FOLDER}/${name}.json`));
+const names = readdirSync(FOLDER)
+  .filter(name => name.endsWith('.json'))
+  .map(name => name.replace('.json', ''));
+
+const change = (name, edit) => {
+  const data = fixture(name);
+  edit(data);
+  return data;
+};
+
+describe('readCard', () => {
+  it.each(names.filter(name => !/^(unknown|send_202|reason)/.test(name)))(
+    'knows everything in %s',
+    name => {
+      const data = fixture(name);
+      const card = readCard(data);
+
+      expect(card.isUnknown).toBeUndefined();
+      expect(card.state).toBe(data.state);
+      expect(card.suggestion).toEqual(data.suggestion);
+      expect(card.notice).toEqual(data.notice);
+      expect(card.pollAfterMs).toBe(data.poll_after_ms);
+    }
+  );
+
+  it.each(names.filter(name => name.startsWith('unknown')))(
+    'turns %s into the update notice, without the suggestion',
+    name => {
+      const card = readCard(fixture(name));
+
+      expect(card.isUnknown).toBe(true);
+      expect(card.state).toBe('notice');
+      expect(card.notice.code).toBe('update_app');
+      expect(card.suggestion).toBeNull();
+    }
+  );
+
+  it.each([
+    ['nothing', () => undefined],
+    ['a string', () => '<html></html>'],
+    ['no suggestion', () => change('ready_reply', d => delete d.suggestion)],
+    [
+      'no parts',
+      () => change('ready_reply', d => delete d.suggestion.customer_gets),
+    ],
+    [
+      'a text that is not text',
+      () =>
+        change('ready_reply', d => {
+          d.suggestion.customer_gets[0].text = { a: 1 };
+        }),
+    ],
+    [
+      'no button label',
+      () =>
+        change('ready_reply', d => {
+          d.suggestion.main_button = '';
+        }),
+    ],
+    [
+      'an order without its order',
+      () =>
+        change('ready_order', d => {
+          d.suggestion.order = null;
+        }),
+    ],
+    [
+      'a reply with an order',
+      () =>
+        change('ready_reply', d => {
+          d.suggestion.order = fixture('ready_order').suggestion.order;
+        }),
+    ],
+    [
+      'an order without a total',
+      () => change('ready_order', d => delete d.suggestion.order.total_minor),
+    ],
+    [
+      'an order box that is not the only one',
+      () =>
+        change('ready_order_summary', d => {
+          d.suggestion.customer_gets[0].order_box = true;
+        }),
+    ],
+    [
+      'an order box in a reply',
+      () =>
+        change('ready_reply', d => {
+          d.suggestion.customer_gets[0].order_box = true;
+        }),
+    ],
+    [
+      'two editable texts',
+      () =>
+        change('ready_reply', d =>
+          d.suggestion.customer_gets.push(d.suggestion.customer_gets[0])
+        ),
+    ],
+    [
+      'a notice state without a notice',
+      () =>
+        change('notice_no_answer', d => {
+          d.notice = null;
+        }),
+    ],
+    [
+      'a code every object has',
+      () =>
+        change('notice_no_answer', d => {
+          d.notice.code = 'toString';
+        }),
+    ],
+    [
+      'an unknown notice beside a card',
+      () =>
+        change('ready_reply', d => {
+          d.notice = { code: 'new', title: '', message: 'x', suggestion_id: 1 };
+        }),
+    ],
+  ])('turns an answer with %s into the update notice', (_, make) => {
+    expect(readCard(make()).isUnknown).toBe(true);
+  });
+
+  it('ignores fields it does not know, and keeps polling an unknown answer', () => {
+    const more = change('ready_reply', d => {
+      d.new_field = 1;
+      d.suggestion.new_field = { a: 1 };
+      d.suggestion.customer_gets[0].new_field = 'x';
+    });
+    expect(readCard(more).isUnknown).toBeUndefined();
+
+    expect(readCard({ state: 'new', poll_after_ms: 2000 }).pollAfterMs).toBe(
+      2000
+    );
+  });
+
+  it('never polls faster than once a second', () => {
+    expect(readCard({ state: 'writing', poll_after_ms: 1 }).pollAfterMs).toBe(
+      1000
+    );
+  });
+});
+
+describe('noticeLook', () => {
+  it.each([
+    ['customer_wrote_again', false, false],
+    ['already_answered', false, false],
+    ['limit_reached', false, false],
+    ['window_closed', false, false],
+    ['no_answer', false, true],
+    ['mode_changed', false, true],
+    ['action_failed', false, true],
+    ['update_app', false, true],
+    ['price_changed', true, true],
+    ['out_of_stock', true, true],
+    ['confirm_again', true, true],
+    ['ewity_refused', true, true],
+    ['ewity_unknown', true, true],
+    ['fee_quote_needed', true, true],
+  ])('%s: box %s, dismiss %s', (code, box, dismiss) => {
+    expect(noticeLook(code)).toEqual({ box, dismiss });
+  });
+});
+
+describe('what the customer gets', () => {
+  it('joins locked texts that follow each other with a blank line', () => {
+    const text = (value, extra) => ({
+      type: 'text',
+      text: value,
+      locked: true,
+      ...extra,
+    });
+    const joined = joinTextParts([
+      text('a'),
+      text('b'),
+      text('box', { order_box: true }),
+      text('c'),
+      { type: 'buttons', options: ['Yes'] },
+      text('d'),
+    ]);
+
+    expect(joined.map(part => part.text || part.type)).toEqual([
+      'a\n\nb',
+      'box',
+      'c',
+      'buttons',
+      'd',
+    ]);
+  });
+
+  it('marks only the pieces an order fills in later', () => {
+    const text = 'Order (order number) is placed. Pay: (payment link)';
+
+    expect(
+      splitTokens(text, { payment_link: true })
+        .filter(piece => piece.isToken)
+        .map(piece => piece.text)
+    ).toEqual(['(order number)', '(payment link)']);
+    expect(
+      splitTokens(text, { payment_link: false })
+        .filter(piece => piece.isToken)
+        .map(piece => piece.text)
+    ).toEqual(['(order number)']);
+    expect(splitTokens(text, null)).toEqual([{ text, isToken: false }]);
+    expect(
+      splitTokens(text, { payment_link: true })
+        .map(piece => piece.text)
+        .join('')
+    ).toBe(text);
+  });
+
+  it.each([
+    [35000, 'MVR', 'MVR 350'],
+    [35050, 'MVR', 'MVR 350.50'],
+    [35005, 'MVR', 'MVR 350.05'],
+    [0, 'MVR', 'MVR 0'],
+    [123456700, 'MVR', 'MVR 1234567'],
+    [35000, '', '350'],
+  ])('writes %s %s as %s', (minor, currency, text) => {
+    expect(formatMinor(minor, currency)).toBe(text);
+  });
+});
+
+describe('an edit', () => {
+  const edit = (name, changes = {}) => ({
+    ...openEdit(fixture(name).suggestion),
+    ...changes,
+  });
+
+  it('sends nothing when nothing changed', () => {
+    expect(changesToSend(null)).toEqual({});
+    expect(changesToSend(edit('ready_reply_handover'))).toEqual({});
+    expect(isCorrected(null)).toBe(false);
+    expect(isCorrected(edit('ready_reply_handover'))).toBe(false);
+  });
+
+  it('sends only what changed', () => {
+    const changed = edit('ready_reply_with_actions', { text: ' New text ' });
+    expect(changesToSend(changed)).toEqual({ text: 'New text' });
+    expect(isCorrected(changed)).toBe(true);
+
+    const unticked = edit('ready_reply_with_actions');
+    unticked.actions[1].picked = false;
+    expect(changesToSend(unticked)).toEqual({
+      actions: [{ kind: 'close', picked: false }],
+    });
+    expect(isCorrected(unticked)).toBe(true);
+  });
+
+  it('may be empty only with a sentence of a picked action', () => {
+    const empty = edit('ready_reply_handover', { text: '  ' });
+    expect(hasSomethingToSend(empty)).toBe(true);
+    empty.actions[0].picked = false;
+    expect(hasSomethingToSend(empty)).toBe(false);
+    expect(hasSomethingToSend(edit('ready_reply_close', { text: '' }))).toBe(
+      false
+    );
+  });
+});
