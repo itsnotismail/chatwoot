@@ -1,0 +1,31 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "new_total",
+    "editable": false,
+    "text": "",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "Quick check on order 1042: the till total is MVR 455. We quoted MVR 450.",
+        "locked": true
+      },
+      {
+        "type": "buttons",
+        "options": [
+          "Confirm total"
+        ]
+      }
+    ],
+    "actions": [],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "the total in Ewity for order 1042",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "update_app",
+    "title": "",
+    "message": "This suggestion needs a newer version. Update the app, or refresh the page.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

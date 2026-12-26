@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "ewity_refused",
+    "title": "No order was placed and nothing was sent.",
+    "message": "Ewity refused the order: the customer has no phone number. Ask the customer for it.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

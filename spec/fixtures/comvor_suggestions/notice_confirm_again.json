@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "confirm_again",
+    "title": "No order was placed and nothing was sent.",
+    "message": "The customer needs to say yes again. A new suggestion is on its way.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 2000
+}

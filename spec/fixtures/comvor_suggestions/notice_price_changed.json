@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "price_changed",
+    "title": "No order was placed and nothing was sent.",
+    "message": "Baby cot is now MVR 380 (was 350). A new suggestion is on its way.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 2000
+}
