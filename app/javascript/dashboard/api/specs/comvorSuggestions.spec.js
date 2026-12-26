@@ -20,7 +20,7 @@ describe('#ComvorSuggestionsAPI', () => {
 
     expect(axiosMock.get).toHaveBeenCalledWith(
       '/api/v1/accounts/3/conversations/9/suggestion',
-      { timeout: 20000 }
+      { timeout: 10000 }
     );
   });
 

@@ -239,8 +239,12 @@ export const isEditChanged = edit =>
   Object.keys(changesToSend(edit)).length > 0;
 
 // The reply box writes line breaks and signs in its own way, so only letters
-// and digits tell whether it took a text.
+// and digits tell whether it took a text. One without any, such as a thumbs up,
+// is compared as it is, except for spaces and escaping.
 export const isTextIn = (draft, text) => {
-  const plain = value => value.replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
-  return plain(draft).includes(plain(text));
+  const isIn = noise =>
+    draft.replace(noise, '').includes(text.replace(noise, ''));
+  return isIn(
+    /[\p{L}\p{N}]/u.test(text) ? /[^\p{L}\p{M}\p{N}]+/gu : /[\s\\]+/g
+  );
 };

@@ -345,6 +345,10 @@ describe('isTextIn', () => {
     ['Before. ޢައްދު ކިހިނެއް؟ After', 'ޢައްދު ކިހިނެއް؟', true],
     ['', 'Hi', false],
     ['Hi', 'Hi there', false],
+    ['Hello', '👍', false],
+    ['Hello 👍\n\n🙏', '👍\n🙏', true],
+    ['\\*\\*\\*', '***', true],
+    ['?', '!', false],
     ['ޢއދ', 'ޢައްދު', false],
   ])('%j holds %j: %s', (draft, text, isIn) => {
     expect(isTextIn(draft, text)).toBe(isIn);

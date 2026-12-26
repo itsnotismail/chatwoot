@@ -793,6 +793,16 @@ describe('typed text is never lost', () => {
     expect(view()).toBe('card');
   });
 
+  it('offers the next suggestion also while a colleague sends that one', async () => {
+    await type();
+    reading('sending', data => {
+      data.suggestion.id = 42;
+    });
+    newMessage(chatId);
+    await settled();
+    expect(labels()).toEqual(['See new suggestion']);
+  });
+
   it('comes back when the reply box did not take it', async () => {
     emitter.off(BUS_EVENTS.INSERT_INTO_NORMAL_EDITOR, replyBox);
     await type();
@@ -916,6 +926,20 @@ describe('polling', () => {
     expect(news()).toBe('Sent.');
   });
 
+  it('follows a slow press again after Try again', async () => {
+    await show('ready_reply');
+    reading('sending');
+    await click('Send');
+    await pass(95000);
+    await click('Try again');
+    expect(labels()).toContain('Sending…');
+    await pass(80000);
+    expect(labels()).toContain('Sending…');
+    reading('none');
+    await pass(2000);
+    expect(news()).toBe('Sent.');
+  });
+
   it('does not say Sent when Try again comes much later', async () => {
     await show('ready_reply');
     reading('sending');
@@ -936,8 +960,10 @@ describe('polling', () => {
     await mountCard();
     await pass(160000);
     const total = reads();
+    expect(view()).toBe('none');
     newMessage(chatId);
     await pass(10000);
+    expect(view()).toBe('writing');
     expect(reads()).toBe(total + 6);
   });
 
@@ -1038,6 +1064,80 @@ describe('polling', () => {
   });
 });
 
+describe('a suggestion that may still come late', () => {
+  const late = data => {
+    data.poll_after_ms = 10000;
+  };
+
+  it('is asked for every ten seconds, for as long as the api says so', async () => {
+    reading('none', late);
+    await mountCard();
+    await pass(9 * 60 * 1000);
+    expect(reads()).toBe(55);
+    expect(view()).toBe('none');
+    expect(wrapper.text()).toBe('');
+
+    reading('ready_reply');
+    await pass(10000);
+    expect(view()).toBe('card');
+    await pass(60000);
+    expect(reads()).toBe(56);
+  });
+
+  it('follows on writing, and stops when the api says 0', async () => {
+    reading('writing');
+    await mountCard();
+    await pass(120000);
+    reading('none', late);
+    await pass(62000);
+    expect(view()).toBe('none');
+    const total = reads();
+    reading('none');
+    await pass(10000);
+    expect(reads()).toBe(total + 1);
+    await pass(600000);
+    expect(reads()).toBe(total + 1);
+  });
+
+  it('is not asked for in a hidden tab or a closed chat', async () => {
+    reading('none', late);
+    await mountCard();
+    await setTab('hidden');
+    await pass(60000);
+    expect(reads()).toBe(1);
+    await setTab('visible');
+    expect(reads()).toBe(2);
+    store.commit('chat', { id: chatId, status: 'resolved' });
+    await pass(60000);
+    expect(reads()).toBe(2);
+  });
+
+  it('is still asked for after a failed read, but not for ever', async () => {
+    reading('none', late);
+    await mountCard();
+    comvorSuggestions.read.mockRejectedValue(failure(503));
+    await pass(30000);
+    expect(reads()).toBe(4);
+    expect(view()).toBe('none');
+    await pass(10 * 60 * 1000);
+    const total = reads();
+    await pass(10 * 60 * 1000);
+    expect(reads()).toBe(total);
+  });
+
+  it('is not promised beside typed text', async () => {
+    await show('ready_reply');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    reading('none', late);
+    newMessage(chatId);
+    await settled();
+    expect(card().text()).toContain('The customer wrote again.');
+    expect(labels()).toEqual(['Move to reply box']);
+  });
+});
+
 describe('when comvor-api does not answer', () => {
   it.each([401, 404, 429, 500, 503])(
     'shows nothing on a first %s, and does not keep asking',
@@ -1125,6 +1225,46 @@ describe('when comvor-api does not answer', () => {
     reading('ready_reply');
     await pass(3000);
     expect(view()).toBe('card');
+  });
+
+  it('is quiet again after a failed read that worked the second time', async () => {
+    await show('ready_reply');
+    comvorSuggestions.read.mockRejectedValueOnce(failure(503));
+    store.commit('chat', { id: chatId, updated_at: 2 });
+    await pass(4000);
+    expect(reads()).toBe(3);
+    await pass(60000);
+    expect(reads()).toBe(3);
+    expect(view()).toBe('card');
+
+    // The next failure has its own second try, however much later.
+    await pass(150000);
+    comvorSuggestions.read.mockRejectedValueOnce(failure(503));
+    store.commit('chat', { id: chatId, updated_at: 3 });
+    await pass(4000);
+    expect(reads()).toBe(5);
+  });
+
+  it('does not count an old failure against a new message', async () => {
+    await show('ready_reply');
+    const [last] = store.state.chats[chatId].messages;
+    comvorSuggestions.read.mockRejectedValueOnce(failure(503));
+    store.commit('chat', { id: chatId, updated_at: 2 });
+    await pass(4000);
+    reading('writing');
+    store.commit('chat', { id: chatId, updated_at: 3 });
+    await pass(200000);
+
+    // Above the last one in the list, so that the last one stays the same.
+    const total = reads();
+    comvorSuggestions.read.mockRejectedValue(failure(503));
+    store.commit('chat', {
+      id: chatId,
+      messages: [message(INCOMING, last.id + 1), last],
+    });
+    await pass(6000);
+    expect(reads()).toBe(total + 3);
+    expect(labels()).toEqual(['Try again']);
   });
 
   it('does not insist when nothing shows and nobody wrote', async () => {
@@ -1550,6 +1690,18 @@ describe('when the customer writes', () => {
     expect(comvorSuggestions.press).not.toHaveBeenCalled();
   });
 
+  it('holds nothing for a private message, which the api does not get', async () => {
+    await show('ready_reply');
+    comvorSuggestions.read.mockReturnValue(later().wait);
+    const { messages } = store.state.chats[chatId];
+    store.commit('chat', {
+      id: chatId,
+      messages: [...messages, { ...message(), private: true }],
+    });
+    await flushPromises();
+    expect(isHeld()).toBe(false);
+  });
+
   it('holds nothing for a message of a colleague', async () => {
     await show('ready_reply');
     comvorSuggestions.read.mockReturnValue(later().wait);
@@ -1605,22 +1757,45 @@ describe('when the customer writes', () => {
     expect(reads()).toBe(2);
   });
 
-  it('keeps the new message in view above the card', async () => {
-    const around = document.createElement('div');
-    around.className = 'conversation-details-wrap';
-    around.innerHTML = '<div class="conversation-panel"></div>';
-    document.body.append(around);
-    const [panel] = around.children;
-    vi.spyOn(panel, 'scrollHeight', 'get').mockReturnValue(900);
-    await show('ready_order');
-    around.append(wrapper.element);
-    expect(panel.scrollTop).toBe(0);
+  describe('while the list of messages is above the card', () => {
+    let around;
+    let panel;
+    const showBelowList = async name => {
+      around = document.createElement('div');
+      around.className = 'conversation-details-wrap';
+      around.innerHTML = '<div class="conversation-panel"></div>';
+      document.body.append(around);
+      [panel] = around.children;
+      vi.spyOn(panel, 'scrollHeight', 'get').mockReturnValue(900);
+      await show(name);
+      around.append(wrapper.element);
+      comvorSuggestions.read.mockReturnValue(later().wait);
+    };
+    afterEach(() => around.remove());
 
-    comvorSuggestions.read.mockReturnValue(later().wait);
-    newMessage(chatId);
-    await pass(100);
-    expect(panel.scrollTop).toBe(900);
-    around.remove();
+    it('keeps the new message in view', async () => {
+      await showBelowList('ready_order');
+      expect(panel.scrollTop).toBe(0);
+      newMessage(chatId);
+      await pass(100);
+      expect(panel.scrollTop).toBe(900);
+    });
+
+    it('leaves the list alone when no card shows', async () => {
+      await showBelowList('none');
+      newMessage(chatId);
+      await pass(100);
+      expect(panel.scrollTop).toBe(0);
+    });
+
+    it('leaves the list of another chat alone', async () => {
+      await showBelowList('ready_order');
+      reading('ready_order');
+      store.commit('select', otherChatId);
+      await pass(100);
+      expect(view()).toBe('card');
+      expect(panel.scrollTop).toBe(0);
+    });
   });
 
   it('waits as always after a send that was accepted meanwhile', async () => {
@@ -1657,12 +1832,19 @@ describe('when the customer writes', () => {
     await pass(5000);
     expect(reads()).toBe(4);
 
+    // Later changes do not put the read off.
+    store.commit('chat', { id: chatId, updated_at: 7 });
+    await pass(600);
+    store.commit('chat', { id: chatId, updated_at: 8 });
+    await pass(400);
+    expect(reads()).toBe(5);
+
     // The read for the message already had the change before it.
     store.commit('chat', { id: chatId, updated_at: 6 });
     await pass(100);
     newMessage(chatId);
     await pass(5000);
-    expect(reads()).toBe(5);
+    expect(reads()).toBe(6);
   });
 });
 
@@ -1800,6 +1982,34 @@ describe('a press nobody can tell about', () => {
     expect(labels()).toEqual(['Dismiss', 'Edit', 'Send']);
   });
 
+  it.each([false, true])(
+    'ends when the same suggestion waits again (typed: %s)',
+    async isTyped => {
+      comvorSuggestions.press.mockRejectedValueOnce(new Error('Network Error'));
+      await show('ready_reply');
+      if (isTyped) {
+        await click('Edit');
+        await settled();
+        await input().setValue('My own words');
+      }
+      await click('Send');
+      reading('none');
+      await click('Try again');
+      expect(card().text()).toContain(UNSURE);
+
+      reading('ready_reply');
+      newMessage(chatId);
+      await settled();
+      expect(card().text()).not.toContain(UNSURE);
+      expect(labels()).toContain('Send');
+      // It does not come back when that suggestion is gone.
+      reading('none');
+      newMessage(chatId);
+      await settled();
+      expect(wrapper.text()).not.toContain(UNSURE);
+    }
+  );
+
   it('is told by a later answer', async () => {
     await loseSend('ready_order', 'Send and place order');
     reading('none');
@@ -1830,15 +2040,18 @@ describe('a press that was turned away', () => {
     expect(labels()).toEqual(['Dismiss', 'Edit', 'Send']);
   });
 
-  it('nothing was sent, so it is never "We can\'t tell"', async () => {
-    comvorSuggestions.press.mockRejectedValue(failure(429, {}));
-    await show('ready_reply');
-    await click('Send');
-    reading('none');
-    await click('Try again');
-    expect(view()).toBe('none');
-    expect(news()).not.toContain('Sent.');
-  });
+  it.each([401, 403, 404, 429])(
+    '%s sent nothing, so it is never "We can\'t tell"',
+    async status => {
+      comvorSuggestions.press.mockRejectedValue(failure(status, {}));
+      await show('ready_reply');
+      await click('Send');
+      reading('none');
+      await click('Try again');
+      expect(view()).toBe('none');
+      expect(news()).not.toContain('Sent.');
+    }
+  );
 
   it('400 says to reload, without Try again', async () => {
     comvorSuggestions.press.mockRejectedValue(failure(400, {}));
@@ -1859,6 +2072,7 @@ describe('a press that was turned away', () => {
     await click('Send');
     expect(input().element.value).toBe('My own words');
     expect(card().text()).toContain('Something went wrong. Reload the page');
+    expect(news()).toContain('Something went wrong. Reload the page');
     expect(labels()).toEqual(['Move to reply box']);
     await settled();
     await click('Move to reply box');
@@ -1941,11 +2155,11 @@ describe('what a person changed stays', () => {
   });
 
   describe('on its way to the reply box', () => {
-    const moveText = async () => {
+    const moveText = async (text = 'My own words:\n1 * 2') => {
       await show('ready_reply');
       await click('Edit');
       await settled();
-      await input().setValue('My own words:\n1 * 2');
+      await input().setValue(text);
       reading('none');
       newMessage(chatId);
       await settled();
@@ -1978,6 +2192,35 @@ describe('what a person changed stays', () => {
       store.commit('select', chatId);
       await settled();
       expect(input().element.value).toBe('My own words:\n1 * 2');
+    });
+
+    it('comes back when it is only a sign the reply box did not take', async () => {
+      replyBox.mockImplementation(saveDraft('Hello'));
+      await moveText('👍');
+      await pass(2000);
+      expect(input().element.value).toBe('👍');
+    });
+
+    it('waits until another edit is closed before it comes back', async () => {
+      replyBox.mockImplementation(() => {});
+      await show('ready_reply');
+      await click('Edit');
+      await settled();
+      await input().setValue('My own words');
+      reading('ready_reply', data => {
+        data.suggestion.id = 42;
+      });
+      newMessage(chatId);
+      await settled();
+      await click('See new suggestion');
+      await settled();
+      await click('Edit');
+      await input().setValue('Another edit');
+      await pass(5000);
+      expect(input().element.value).toBe('Another edit');
+      await click('Cancel');
+      await pass(2000);
+      expect(input().element.value).toBe('My own words');
     });
 
     it('goes again when the reply box saves it late', async () => {

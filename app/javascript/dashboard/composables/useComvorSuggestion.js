@@ -25,6 +25,9 @@ const SECOND = 1000;
 // a refusal is only reported for a while.
 const PRESS_FOR = 90 * SECOND;
 const WRITING_FOR = 150 * SECOND;
+// comvor-api says itself when to stop asking for a suggestion that is late. This
+// is for when it does not answer.
+const LATE_FOR = 10 * 60 * SECOND;
 const PRESS_POLL = 2 * SECOND;
 const RETRY_AFTER = 3 * SECOND;
 // A changed chat is read this much later. One message of a customer changes the
@@ -237,7 +240,10 @@ export function useComvorSuggestion({
       (theirs.misses && RETRY_AFTER) ||
       (theirs.press && PRESS_POLL) ||
       theirs.card?.pollAfterMs;
-    if (!delay) return;
+    if (!delay) {
+      polledFor = '';
+      return;
+    }
 
     const { state, suggestion, notice } = theirs.card || {};
     const sendingId =
@@ -250,7 +256,8 @@ export function useComvorSuggestion({
       polledSince = Date.now();
     }
 
-    const pollFor = sendingId ? PRESS_FOR : WRITING_FOR;
+    const pollFor =
+      (sendingId && PRESS_FOR) || (state === 'none' && Infinity) || WRITING_FOR;
     if (Date.now() - polledSince + delay > pollFor) {
       theirs.isExpired = true;
       if (sendingId) theirs.failure = 'UNREACHABLE';
@@ -283,15 +290,17 @@ export function useComvorSuggestion({
     // there is nothing to decide about, but a new message may well get one.
     // An account that never had an answer is paused, and tries nothing here.
     const isNewMessage = isBehind(theirs);
-    if (!isNewMessage && !isShowingSomething(theirs)) return;
-
-    theirs.misses += 1;
-    if (theirs.misses <= (isNewMessage ? 2 : 1)) {
-      schedule(theirs);
-      return;
+    const isShowing = isShowingSomething(theirs);
+    if (isNewMessage || isShowing) {
+      theirs.misses += 1;
+      if (theirs.misses <= (isNewMessage ? 2 : 1)) {
+        schedule(theirs);
+        return;
+      }
+      theirs.misses = 0;
     }
-    theirs.misses = 0;
-    if (isShowingSomething(theirs)) theirs.failure = failureOf(status);
+    if (isShowing) theirs.failure = failureOf(status);
+    else if (Date.now() - polledSince < LATE_FOR) schedule(theirs);
   };
 
   async function read(theirs = session.value) {
@@ -400,7 +409,10 @@ export function useComvorSuggestion({
       }
       if (!session.value) return;
       const hasWritten = newest !== previousNewest && isBehind(session.value);
-      if (hasWritten) session.value.misses = 0;
+      if (hasWritten) {
+        session.value.misses = 0;
+        polledFor = '';
+      }
       if (hasWritten || last !== previousLast) read();
       else readSoon();
     },

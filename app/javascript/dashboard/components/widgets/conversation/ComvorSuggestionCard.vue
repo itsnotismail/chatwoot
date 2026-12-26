@@ -53,11 +53,15 @@ const lastMessage = computed(() =>
       Number.isInteger(id) && type !== MESSAGE_TYPE.ACTIVITY
   )
 );
-// By id, as Rails tells comvor-api: messages may arrive in another order.
+// By id and without private ones, as Rails tells comvor-api: messages may arrive
+// in another order.
 const newestMessageId = computed(() =>
   (currentChat.value.messages || []).reduce(
-    (newest, { id, message_type: type }) =>
-      type === MESSAGE_TYPE.INCOMING && Number.isInteger(id) && id > newest
+    (newest, { id, message_type: type, private: isPrivate }) =>
+      type === MESSAGE_TYPE.INCOMING &&
+      !isPrivate &&
+      Number.isInteger(id) &&
+      id > newest
         ? id
         : newest,
     0
@@ -203,7 +207,10 @@ const noticeText = computed(() => {
 // The suggestion being edited is gone. What was typed stays, without a Send.
 const isNewComing = computed(() => {
   const { state, pollAfterMs } = session.value?.card || {};
-  return ['ready', 'writing', 'sending'].includes(state) || pollAfterMs > 0;
+  return (
+    ['ready', 'writing', 'sending'].includes(state) ||
+    (state === 'notice' && pollAfterMs > 0)
+  );
 });
 const staleText = computed(() => {
   if (!edit.value || isEditLive.value) return '';
