@@ -3430,7 +3430,7 @@ describe('a way out of Edit', () => {
     });
     await settled();
     expect(card().text()).not.toContain('A colleague already answered this.');
-    expect(card().text()).toContain('The customer wrote again.');
+    expect(card().text()).toContain('This suggestion is out of date.');
 
     newMessage(chatId, OUTGOING);
     await settled();
