@@ -15,7 +15,8 @@ module Comvor::SuggestionsProxy
   BODILESS = [201, 204].freeze
 
   # body is nil for a bodiless answer, else the api's JSON, unchanged.
-  Answer = Struct.new(:status, :body)
+  # retry_after is how many seconds a 429 asks to wait, or nil.
+  Answer = Struct.new(:status, :body, :retry_after)
 
   module_function
 
@@ -59,9 +60,13 @@ module Comvor::SuggestionsProxy
 
     body = response.body.to_s.dup.force_encoding(Encoding::UTF_8)
     return Answer.new(status, nil) if body.empty? && BODILESS.include?(status)
-    return Answer.new(status, body) if [2, 4, 5].include?(status / 100) && json?(body)
+    return Answer.new(status, body, retry_after(response)) if [2, 4, 5].include?(status / 100) && json?(body)
 
     warn_failure(request.method, request.path, "status #{status} without a JSON answer")
+  end
+
+  def retry_after(response)
+    response['Retry-After'].to_s[/\A\d{1,6}\z/] if response.code == '429'
   end
 
   def json?(body)

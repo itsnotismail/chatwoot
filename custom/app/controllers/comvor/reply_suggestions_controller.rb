@@ -122,6 +122,7 @@ class Comvor::ReplySuggestionsController < Api::V1::Accounts::BaseController
     return render json: { error: 'unavailable' }, status: :service_unavailable unless answer
     return head(answer.status) unless answer.body
 
+    response.headers['Retry-After'] = answer.retry_after if answer.retry_after
     render json: answer.body, status: answer.status
   end
 

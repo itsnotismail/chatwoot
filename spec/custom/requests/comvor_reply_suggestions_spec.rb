@@ -266,6 +266,33 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       expect(response.body).to eq(fixture('reason_note_draft'))
     end
 
+    # The clients wait that long before they ask again.
+    it 'says how long to wait after a 429, for a read and for a press' do
+      too_many = { status: 429, body: { error: 'rate_limited' }.to_json, headers: { 'Retry-After' => '60' } }
+      stub_request(:get, "#{api_url}/suggestion").to_return(too_many)
+      stub_request(:post, "#{api_url}/suggestions/41/send").to_return(too_many)
+      show
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.headers['Retry-After']).to eq('60')
+      press('send')
+      expect(response.headers['Retry-After']).to eq('60')
+    end
+
+    ['', 'soon', '-5', '60, 120', '99999999999'].each do |value|
+      it "passes no Retry-After on that is not a number of seconds: #{value.inspect}" do
+        stub_request(:get, "#{api_url}/suggestion").to_return(status: 429, body: '{}', headers: { 'Retry-After' => value })
+        show
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.headers).not_to include('Retry-After')
+      end
+    end
+
+    it 'has no Retry-After on another answer' do
+      stub_request(:get, "#{api_url}/suggestion").to_return(status: 200, body: fixture('none'), headers: { 'Retry-After' => '60' })
+      show
+      expect(response.headers).not_to include('Retry-After')
+    end
+
     [403, 422, 429, 500].each do |status|
       it "passes a #{status} with a JSON body on" do
         stub_press('note', status: status, body: '{"error":"some_code"}')
