@@ -350,6 +350,27 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       end
     end
 
+    # The person is signed in, or the call would not have come this far: a 401
+    # from comvor-api means the two sides' secrets differ, never a sign-out.
+    it "answers 503 unavailable to comvor-api's 401, and leaves the person signed in" do
+      signed_in = headers
+      stub_card(status: 401, body: '{"error":"unauthorized"}',
+                headers: { 'WWW-Authenticate' => 'Bearer', 'Set-Cookie' => 'cw_d_session_info=; Max-Age=0' })
+      %w[send dismiss reason note].each { |action| stub_press(action, status: 401, body: '{"error":"unauthorized"}') }
+
+      calls = [-> { show(with: signed_in) }] + %w[send dismiss reason note].map { |action| -> { press(action, with: signed_in) } }
+      calls.each do |call|
+        call.call
+
+        expect_unavailable
+        expect(response.headers['WWW-Authenticate']).to be_nil
+        expect(response.headers['Set-Cookie'].to_s).not_to include('cw_d_session_info')
+      end
+
+      get '/api/v1/profile', headers: signed_in
+      expect(response).to have_http_status(:ok)
+    end
+
     it "does not pass comvor-api's headers on" do
       stub_card(headers: { 'Set-Cookie' => 'a=b', 'X-Comvor-Portal-Secret' => secret })
 

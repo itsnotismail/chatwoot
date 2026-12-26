@@ -20,7 +20,8 @@ module Comvor::SuggestionsProxy
   module_function
 
   # The api's answer, or nil when there is none fit to pass on: the api could
-  # not be reached in time, redirected, or sent something that is not JSON.
+  # not be reached in time, redirected, sent something that is not JSON, or did
+  # not accept our secret (its 401 is about this server, not the signed-in user).
   # verb is a Net::HTTPRequest class, path is under /api/v1/internal/fork, and
   # headers say who is asking.
   def call(verb, path, headers:, body: nil)
@@ -54,6 +55,8 @@ module Comvor::SuggestionsProxy
 
   def answer(request, response)
     status = response.code.to_i
+    return warn_failure(request.method, request.path, 'status 401, is the shared secret the same on both sides?') if status == 401
+
     body = response.body.to_s.dup.force_encoding(Encoding::UTF_8)
     return Answer.new(status, nil) if body.empty? && BODILESS.include?(status)
     return Answer.new(status, body) if [2, 4, 5].include?(status / 100) && json?(body)
