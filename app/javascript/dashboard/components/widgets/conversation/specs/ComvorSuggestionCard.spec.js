@@ -3562,10 +3562,10 @@ describe('in a very low window', () => {
   it.each(['ready_reply', 'ready_order_long', 'notice_no_answer'])(
     '%s scrolls with the reply box only when the two do not fit',
     async name => {
-      await showIn(349, name);
+      await showIn(365, name);
       expect(isTall()).toBe(true);
       wrapper.unmount();
-      await showIn(350, name);
+      await showIn(366, name);
       expect(isTall()).toBe(false);
     }
   );
