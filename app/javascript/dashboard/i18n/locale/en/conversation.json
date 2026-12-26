@@ -487,6 +487,7 @@
       "UPDATE_APP": "This suggestion needs a newer version. Update the app, or refresh the page.",
       "WROTE_AGAIN": "The customer wrote again.",
       "ALREADY_ANSWERED": "A colleague already answered this.",
+      "OUT_OF_DATE": "This suggestion is out of date.",
       "UNSURE": "We can't tell if this was sent. Check the chat first.",
       "SEE_NEW": "See new suggestion",
       "MOVE_TEXT": "Move to reply box"

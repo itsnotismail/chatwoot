@@ -85,11 +85,12 @@ const newSession = (accountId, conversationId) =>
     card: null,
     isLoaded: false, // the card was read since this chat was opened
     // When the last answered read began: the customer's newest message, the
-    // newest one of anybody, and how many own replies were accepted.
+    // newest one of anybody, and how many own replies were counted.
     readUpTo: null,
     readUpToAny: null,
     readUpToReplies: 0,
-    replies: 0, // own replies of this browser that were accepted
+    // Own replies that were accepted from this browser, or that arrived late.
+    replies: 0,
     failure: '', // UNREACHABLE, TOO_MANY, BROKEN
     isExpired: false, // asked for as long as it makes sense
     misses: 0,
@@ -178,7 +179,8 @@ const forgetIfDone = session => {
  * @param {Object} chat - refs or getters: accountId, conversationId (empty
  *   when there is nothing to show a card for), lastMessageId, newestMessageId
  *   (the customer's), newestOfAllId (anybody's), newestReplyId (this person's, to
- *   the customer), isReplyOnItsWay (from this browser), updatedAt
+ *   the customer), isLastMine (the last message is such a reply),
+ *   isReplyOnItsWay (from this browser), updatedAt
  */
 export function useComvorSuggestion({
   accountId,
@@ -187,6 +189,7 @@ export function useComvorSuggestion({
   newestMessageId,
   newestOfAllId,
   newestReplyId,
+  isLastMine,
   isReplyOnItsWay,
   updatedAt,
 }) {
@@ -477,7 +480,10 @@ export function useComvorSuggestion({
     ) {
       readLater(theirs, OPENING_RETRIES[theirs.openingRetries]);
       theirs.openingRetries += 1;
-    } else if (Date.now() - polledSince < LATE_FOR) {
+    } else if (
+      !NOT_FOR_US.includes(status) &&
+      Date.now() - polledSince < LATE_FOR
+    ) {
       schedule(theirs);
     }
   };
@@ -620,7 +626,11 @@ export function useComvorSuggestion({
       const theirs = session.value;
       if (!theirs) return;
       // Accepted, or failed: comvor-api is asked before a Send is offered again.
-      const isReplied = wasOnItsWay && !isOnItsWay;
+      // An own reply can also arrive after a newer message. It stands last then,
+      // where history never does.
+      const isReplied =
+        (wasOnItsWay && !isOnItsWay) ||
+        (last < previousLast && unref(isLastMine));
       if (isReplied) theirs.replies += 1;
       const isNews =
         isReplied ||
@@ -826,7 +836,10 @@ export function useComvorSuggestion({
 
   const startEdit = () => {
     if (isSettling.value || session.value.busy || isSending.value) return;
-    session.value.edit = openEdit(suggestion.value);
+    session.value.edit = {
+      ...openEdit(suggestion.value),
+      readUpTo: session.value.readUpTo,
+    };
   };
 
   const closeEdit = () => {

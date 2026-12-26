@@ -44,7 +44,13 @@ let replyBox;
 
 const buildStore = () =>
   createStore({
-    state: { accountId, selectedId: chatId, chats: {}, signature: '' },
+    state: {
+      accountId,
+      selectedId: chatId,
+      chats: {},
+      signature: '',
+      typing: [],
+    },
     actions: { fetchAllAttachments: () => {} },
     getters: {
       getSelectedChat: state => state.chats[state.selectedId] || {},
@@ -53,7 +59,7 @@ const buildStore = () =>
       'inboxes/getInbox': () => () => ({ channel_type: 'Channel::Whatsapp' }),
       // For the conversation view around the card.
       getCurrentUserID: () => 1,
-      'conversationTypingStatus/getUserList': () => () => [],
+      'conversationTypingStatus/getUserList': state => () => state.typing,
     },
     mutations: {
       select: (state, id) => {
@@ -67,6 +73,9 @@ const buildStore = () =>
       },
       sign: (state, signature) => {
         state.signature = signature;
+      },
+      type: (state, names) => {
+        state.typing = names.map(name => ({ name }));
       },
     },
     modules: {
@@ -3426,5 +3435,348 @@ describe('a way out of Edit', () => {
     newMessage(chatId, OUTGOING);
     await settled();
     expect(card().text()).toContain('A colleague already answered this.');
+  });
+});
+
+describe('the emoji menu of the reply box', () => {
+  const openMenu = async () => {
+    const menu = document.createElement('div');
+    menu.className = 'emoji-dialog';
+    wrapper.element.parentElement.append(menu);
+    await flushPromises();
+    return menu;
+  };
+  const closeMenu = async menu => {
+    menu.remove();
+    await flushPromises();
+  };
+
+  it.each(['the card', 'Edit'])(
+    'folds %s while it is open, as typing does',
+    async where => {
+      await show('ready_reply');
+      if (where === 'Edit') await click('Edit');
+      const before = view();
+      const menu = await openMenu();
+      expect(view()).toBe('folded');
+      expect(card().text()).toBe('Suggestion hiddenShow');
+      await closeMenu(menu);
+      expect(view()).toBe(before);
+    }
+  );
+
+  it('folds a card that was unfolded with Show', async () => {
+    await writeOwn('We open at 9');
+    await show('ready_reply');
+    await click('Show');
+    expect(view()).toBe('card');
+    await openMenu();
+    expect(view()).toBe('folded');
+  });
+
+  it('leaves a card alone that is on its way', async () => {
+    await show('sending');
+    await openMenu();
+    expect(view()).toBe('card');
+  });
+
+  it('leaves a line and an empty card alone', async () => {
+    await show('notice_no_answer');
+    await openMenu();
+    expect(view()).toBe('notice');
+    wrapper.unmount();
+    await show('none');
+    await openMenu();
+    expect(view()).toBe('none');
+  });
+});
+
+describe('in a very low window', () => {
+  let room;
+  let bottom;
+  const isTall = () => 'data-comvor-tall' in card().attributes();
+  // The conversation view around the card and a reply box that ends at `bottom`.
+  const showIn = async (height, name) => {
+    room = height;
+    const pane = document.createElement('div');
+    document.body.append(pane);
+    vi.spyOn(pane, 'clientHeight', 'get').mockImplementation(() => room);
+    reading(name);
+    wrapper = mount(ComvorSuggestionCard, {
+      attachTo: pane,
+      global: { plugins: [store] },
+    });
+    const replyBoxElement = document.createElement('div');
+    replyBoxElement.className = 'reply-box';
+    vi.spyOn(replyBoxElement, 'getBoundingClientRect').mockReturnValue({
+      bottom,
+    });
+    wrapper.element.after(replyBoxElement);
+    await settled();
+    return pane;
+  };
+  const setWindow = isLow => {
+    window.matchMedia = vi.fn(query => ({
+      matches: isLow && query === '(max-height: 560px)',
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+  };
+  const { matchMedia } = window;
+  beforeEach(() => {
+    setWindow(true);
+    bottom = 350;
+  });
+  afterEach(() => {
+    window.matchMedia = matchMedia;
+    document.body.innerHTML = '';
+  });
+  const menuIn = async (pane, name = 'emoji-dialog') => {
+    const menu = document.createElement('div');
+    menu.className = name;
+    pane.querySelector('.reply-box').append(menu);
+    await flushPromises();
+  };
+
+  it.each(['ready_reply', 'ready_order_long', 'notice_no_answer'])(
+    '%s scrolls with the reply box only when the two do not fit',
+    async name => {
+      await showIn(349, name);
+      expect(isTall()).toBe(true);
+      wrapper.unmount();
+      await showIn(350, name);
+      expect(isTall()).toBe(false);
+    }
+  );
+
+  // Without scrolling the two may take 25rem, or all but 4rem.
+  it.each([
+    [401, 440, true],
+    [400, 440, false],
+    [437, 500, true],
+    [436, 500, false],
+  ])('%s px in a view of %s px: %s', async (height, pane, scrolls) => {
+    bottom = height;
+    await showIn(pane, 'ready_reply');
+    expect(isTall()).toBe(scrolls);
+  });
+
+  it('does so when the banner above the reply box takes the room', async () => {
+    const pane = await showIn(500, 'notice_no_answer');
+    room = 300;
+    pane.querySelector('.reply-box').before(document.createElement('p'));
+    await flushPromises();
+    expect(isTall()).toBe(true);
+  });
+
+  it('never does so in another window', async () => {
+    setWindow(false);
+    await showIn(300, 'ready_reply');
+    expect(isTall()).toBe(false);
+  });
+
+  it('cuts nothing off the emoji menu', async () => {
+    const pane = await showIn(300, 'ready_reply');
+    await menuIn(pane);
+    expect(view()).toBe('folded');
+    expect(isTall()).toBe(false);
+  });
+
+  it.each([
+    ['notice_no_answer', false],
+    ['ready_reply', true],
+  ])('%s with the AI menu open scrolls: %s', async (name, scrolls) => {
+    const pane = await showIn(300, name);
+    const before = view();
+    expect(isTall()).toBe(true);
+    await menuIn(pane, 'n-dropdown-body');
+    expect(view()).toBe(before);
+    expect(isTall()).toBe(scrolls);
+  });
+
+  it('folds a refusal for the emoji menu too, which typing does not', async () => {
+    const pane = await showIn(300, 'notice_price_changed');
+    await menuIn(pane);
+    expect(view()).toBe('folded');
+    pane.querySelector('.emoji-dialog').remove();
+    await flushPromises();
+    expect(view()).toBe('notice');
+  });
+
+  it('keeps a refusal in another window', async () => {
+    setWindow(false);
+    const pane = await showIn(300, 'notice_price_changed');
+    await menuIn(pane);
+    expect(view()).toBe('notice');
+  });
+
+  it('says who is typing where the scrolling hides it', async () => {
+    const typing = () => wrapper.find('[data-testid="suggestion-typing"]');
+    await showIn(300, 'ready_reply');
+    expect(typing().exists()).toBe(false);
+    store.commit('type', ['Mary']);
+    await flushPromises();
+    expect(typing().text()).toBe('Mary is typing');
+    expect(typing().attributes('aria-hidden')).toBe('true');
+    wrapper.unmount();
+    await showIn(500, 'ready_reply');
+    expect(typing().exists()).toBe(false);
+  });
+});
+
+describe('late replies, pauses and typed text left alone', () => {
+  const ME = { id: 1, type: 'user' };
+  const reply = (id, sender = ME) => ({
+    ...message(OUTGOING, id),
+    status: 'sent',
+    sender,
+  });
+  const add = async (...added) => {
+    const { messages } = store.state.chats[chatId];
+    store.commit('chat', { id: chatId, messages: [...messages, ...added] });
+    await flushPromises();
+  };
+
+  it.each([401, 403])(
+    'a chat without a suggestion is not asked for every ten seconds after a %s',
+    async status => {
+      await show('none', data => {
+        data.poll_after_ms = 10000;
+      });
+      comvorSuggestions.read.mockRejectedValue(failure(status, {}));
+      await pass(9000);
+      expect(reads()).toBe(2);
+      await pass(20 * 60000);
+      expect(reads()).toBe(2);
+
+      reading('ready_reply');
+      newMessage(chatId);
+      await settled();
+      expect(view()).toBe('card');
+    }
+  );
+
+  it('is still asked for every ten seconds after a 503', async () => {
+    await show('none', data => {
+      data.poll_after_ms = 10000;
+    });
+    comvorSuggestions.read.mockRejectedValue(failure(503, {}));
+    await pass(9000);
+    expect(reads()).toBe(2);
+    await pass(10000);
+    expect(reads()).toBe(3);
+  });
+
+  it('an own reply that arrives after a newer message holds Send for one read', async () => {
+    const late = messageId + 1;
+    messageId += 1;
+    await show('ready_reply');
+    await add(message(INCOMING));
+    await settled();
+    expect(view()).toBe('card');
+
+    const slow = later();
+    comvorSuggestions.read.mockReturnValueOnce(slow.wait);
+    const before = reads();
+    await add(reply(late));
+    expect(reads()).toBe(before + 1);
+    await settled();
+    expect(view()).toBe('folded');
+    await click('Show');
+    await settled();
+    await click('Send');
+    expect(comvorSuggestions.press).not.toHaveBeenCalled();
+
+    slow.resolve(answer('ready_reply'));
+    await settled();
+    await click('Send');
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it('an own reply that was asked about holds nothing when the chat changes', async () => {
+    await show('ready_reply');
+    await add(reply());
+    await settled();
+    comvorSuggestions.read.mockReturnValue(later().wait);
+    const before = reads();
+    store.commit('chat', { id: chatId, updated_at: 9 });
+    await settled();
+    expect(reads()).toBe(before + 1);
+    expect(view()).toBe('card');
+    await click('Send');
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it.each([
+    ['of a colleague', { id: 2, type: 'user' }],
+    ['of a bot with the same id', { id: 1, type: 'agent_bot' }],
+  ])('a late reply %s holds nothing', async (_, sender) => {
+    const late = messageId + 1;
+    messageId += 1;
+    await show('ready_reply');
+    await add(message(INCOMING));
+    await settled();
+    comvorSuggestions.read.mockReturnValue(later().wait);
+    await add(reply(late, sender));
+    await settled();
+    expect(view()).toBe('card');
+    await click('Send');
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  // An own reply holds the card until comvor-api was asked. What a colleague
+  // sent is told by comvor-api itself.
+  it('a new reply of a colleague does not fold the card like an own one', async () => {
+    await show('ready_reply');
+    comvorSuggestions.read.mockReturnValue(later().wait);
+    await add(reply(undefined, { id: 2, type: 'user' }));
+    await settled();
+    expect(view()).toBe('card');
+    await click('Send');
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it('an answer to Try again ends the pause of the account', async () => {
+    await show('ready_reply');
+    comvorSuggestions.read.mockRejectedValue(failure(429, {}));
+    newMessage(chatId);
+    await settled();
+    expect(labels()).toEqual(['Try again']);
+    reading('ready_reply');
+    await click('Try again');
+    expect(view()).toBe('card');
+
+    const before = reads();
+    store.commit('select', otherChatId);
+    await settled();
+    expect(reads()).toBe(before + 1);
+    expect(view()).toBe('card');
+  });
+
+  describe('typed text whose suggestion is gone', () => {
+    const typeThen = async next => {
+      await show('ready_reply');
+      await click('Edit');
+      await settled();
+      await input().setValue('My own words');
+      reading('none');
+      await add(next);
+      await settled();
+      return card().text();
+    };
+
+    it('does not say that the customer wrote when a colleague left a private note', async () => {
+      const text = await typeThen({ ...message(OUTGOING), private: true });
+      expect(text).toContain('This suggestion is out of date.');
+      expect(text).not.toContain('The customer wrote again.');
+      expect(text).not.toContain('A colleague already answered this.');
+    });
+
+    it('says so when the customer did', async () => {
+      expect(await typeThen(message(INCOMING))).toContain(
+        'The customer wrote again.'
+      );
+    });
   });
 });

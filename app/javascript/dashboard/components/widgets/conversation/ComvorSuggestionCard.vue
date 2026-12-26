@@ -1,9 +1,17 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useResizeObserver } from '@vueuse/core';
+import { useMediaQuery, useResizeObserver } from '@vueuse/core';
 import { useMapGetter, useStore } from 'dashboard/composables/store';
 import { useComvorSuggestion } from 'dashboard/composables/useComvorSuggestion';
+import { getTypingUsersText } from 'dashboard/helper/commons';
 import {
   formatMinor,
   isTextChanged,
@@ -42,6 +50,7 @@ const currentUserId = useMapGetter('getCurrentUserID');
 const messageSignature = useMapGetter('getMessageSignature');
 const getDraft = useMapGetter('draftMessages/get');
 const getInbox = useMapGetter('inboxes/getInbox');
+const getTypingUsers = useMapGetter('conversationTypingStatus/getUserList');
 
 const conversationId = computed(() =>
   currentChat.value.status === wootConstants.STATUS_TYPE.RESOLVED
@@ -72,14 +81,11 @@ const newestMessageId = computed(() =>
 const isReply = message =>
   message.message_type === MESSAGE_TYPE.OUTGOING && !message.private;
 // This person's, from here, another tab or the phone. A bot can have the same id.
-const newestReplyId = computed(() =>
-  newestIdOf(
-    message =>
-      isReply(message) &&
-      message.sender?.id === currentUserId.value &&
-      message.sender.type !== 'agent_bot'
-  )
-);
+const isMine = message =>
+  isReply(message) &&
+  message.sender?.id === currentUserId.value &&
+  message.sender.type !== 'agent_bot';
+const newestReplyId = computed(() => newestIdOf(isMine));
 const isReplyOnItsWay = computed(() =>
   messages.value.some(
     message => isReply(message) && message.status === MESSAGE_STATUS.PROGRESS
@@ -120,12 +126,15 @@ const {
   newestMessageId,
   newestOfAllId: computed(() => newestIdOf(() => true)),
   newestReplyId,
+  isLastMine: computed(() => !!lastMessage.value && isMine(lastMessage.value)),
   isReplyOnItsWay,
   updatedAt: computed(() => currentChat.value.updated_at),
 });
 
-// --- the reply box: while a person writes there, and until comvor-api was asked
-// after they sent it, the card folds to one line ---
+const root = ref(null);
+
+// --- the reply box: while a person writes or picks an emoji there, and until
+// comvor-api was asked after they sent it, the card folds to one line ---
 
 const replyDraftKey = computed(
   () => `draft-${currentChat.value.id}-${REPLY_EDITOR_MODES.REPLY}`
@@ -158,17 +167,38 @@ const MOVING_TAKES = 1500;
 watch(ownText, () => {
   if (Date.now() - movedAt > MOVING_TAKES) isUnfolded.value = false;
 });
-watch([session, isReplying], () => {
+
+// A refusal of the order before this one. Only a "box" is drawn above a card.
+const isBoxNotice = computed(
+  () => !!notice.value && noticeLook(notice.value.code).box
+);
+
+const isEmojiMenuOpen = ref(false);
+watch([session, isReplying, isEmojiMenuOpen], () => {
   isUnfolded.value = false;
 });
 
-const isFolded = computed(
-  () =>
-    (!!ownText.value || isPrivateNote.value || isReplying.value) &&
-    !isUnfolded.value &&
-    !isSending.value &&
-    (view.value === 'card' || (view.value === 'edit' && isEditLive.value))
-);
+// The height where the classes in MessagesView and below begin.
+const isLowWindow = useMediaQuery('(max-height: 560px)');
+const isFolded = computed(() => {
+  if (isUnfolded.value || isSending.value) return false;
+  if (view.value === 'card' || (view.value === 'edit' && isEditLive.value)) {
+    return (
+      !!ownText.value ||
+      isPrivateNote.value ||
+      isReplying.value ||
+      isEmojiMenuOpen.value
+    );
+  }
+  // The rest stays while a person types. In a low window it would push the reply
+  // box, and the menu with it, out of view.
+  return (
+    isEmojiMenuOpen.value &&
+    isLowWindow.value &&
+    (['edit', 'form'].includes(view.value) ||
+      (view.value === 'notice' && isBoxNotice.value))
+  );
+});
 watch(isFolded, () => settle(), { flush: 'sync' });
 
 const shown = computed(() => (isFolded.value ? 'folded' : view.value));
@@ -229,11 +259,6 @@ const canEdit = computed(
     suggestion.value.can_reply === true
 );
 
-// A refusal of the order before this one. Only a "box" is drawn above a card.
-const isBoxNotice = computed(
-  () => !!notice.value && noticeLook(notice.value.code).box
-);
-
 const noticeText = computed(() => {
   if (!notice.value) return '';
   return notice.value.message || t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP');
@@ -263,13 +288,16 @@ const staleText = computed(() => {
       t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP')
     );
   }
+  if (isNewComing.value) return t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
   const last = messages.value.findLast(
     message => isLastMessage(message) && !message.private
   );
-  const isAnswered = last && last.message_type !== MESSAGE_TYPE.INCOMING;
-  return !isNewComing.value && isAnswered
-    ? t('COMVOR_SUGGESTION.NOTICE.ALREADY_ANSWERED')
-    : t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
+  if (last && last.message_type !== MESSAGE_TYPE.INCOMING) {
+    return t('COMVOR_SUGGESTION.NOTICE.ALREADY_ANSWERED');
+  }
+  return newestMessageId.value > edit.value.readUpTo
+    ? t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN')
+    : t('COMVOR_SUGGESTION.NOTICE.OUT_OF_DATE');
 });
 
 const failureText = computed(
@@ -526,7 +554,6 @@ const editButtons = computed(() => {
 
 // --- focus, keyboard, screen readers ---
 
-const root = ref(null);
 const body = ref(null);
 const total = ref(null);
 const editButton = ref(null);
@@ -663,6 +690,53 @@ const measure = () => {
 useResizeObserver(body, measure);
 watch([shown, suggestion, edit, isExpanded], () => nextTick(measure));
 
+// In a low window the card and the reply box scroll together when they do not
+// fit, and only then: what scrolls cuts off all that stands out of it, as the
+// emoji menu and "Mary is typing" do.
+const isTall = ref(false);
+// The element around the card and the reply box (MessagesView).
+const wrapper = () => root.value?.parentElement;
+const fit = () => {
+  const replyBox = wrapper()?.lastElementChild;
+  const pane = wrapper()?.parentElement;
+  if (!replyBox || !pane) return;
+  const height =
+    replyBox.getBoundingClientRect().bottom -
+    root.value.getBoundingClientRect().top;
+  // What does not scroll may be as high as the class in MessagesView lets it:
+  // max(100% - 4rem, 25rem).
+  const room = Math.max(pane.clientHeight - 64, 400);
+  // The AI menu is higher than one line. Over a taller card it is not cut off.
+  const isMenuCut =
+    isEmojiMenuOpen.value ||
+    (!!line.value && !!wrapper().querySelector('.n-dropdown-body'));
+  isTall.value =
+    isLowWindow.value &&
+    !isMenuCut &&
+    height > Math.min(pane.clientHeight, room);
+};
+useResizeObserver(
+  () => [root.value, wrapper()?.lastElementChild, wrapper()?.parentElement],
+  fit
+);
+watch([shown, isLowWindow], fit, { flush: 'post' });
+// The menus, and the banner above the reply box, come and go.
+const observer = new MutationObserver(() => {
+  isEmojiMenuOpen.value = !!wrapper()?.querySelector('.emoji-dialog');
+  fit();
+});
+onMounted(() => {
+  observer.observe(wrapper(), { childList: true, subtree: true });
+  fit();
+});
+onBeforeUnmount(() => observer.disconnect());
+
+// Chatwoot's own words about it are cut off then.
+const typingText = computed(() => {
+  const users = getTypingUsers.value(currentChat.value.id);
+  return isTall.value && users.length ? t(...getTypingUsersText(users)) : '';
+});
+
 // The pane is narrow on a phone, and beside an open side panel. This is measured
 // here because a CSS container query on this element leaves the card at its old
 // height in Chrome when a line is added.
@@ -737,7 +811,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
       class="mx-2 mb-2 flex min-h-0 flex-col rounded-xl border border-solid border-n-iris-6 bg-n-iris-2 text-sm leading-normal text-n-slate-12"
       :class="heightClass"
       :data-view="shown"
-      :data-comvor-tall="line ? null : ''"
+      :data-comvor-tall="isTall ? '' : null"
       :data-comvor-suggestion="
         hasOrder && shown === 'card' ? 'order' : 'message'
       "
@@ -823,6 +897,14 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                 ? t('COMVOR_SUGGESTION.NOTE.HEADING')
                 : t('COMVOR_SUGGESTION.TITLE')
             }}
+          </span>
+          <span
+            v-if="typingText"
+            class="min-w-0 truncate pe-3 text-xs text-n-slate-11"
+            aria-hidden="true"
+            data-testid="suggestion-typing"
+          >
+            {{ typingText }}
           </span>
           <Button
             v-if="shown === 'card' && suggestion.based_on"
