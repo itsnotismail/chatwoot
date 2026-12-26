@@ -858,7 +858,7 @@ describe('typed text is never lost', () => {
     comvorSuggestions.press.mockRejectedValueOnce(new Error('Network Error'));
     await click('Send');
     expect(input().element.value).toBe('My own words');
-    expect(labels()).toEqual(['Try again']);
+    expect(labels()).toEqual(['Move to reply box', 'Try again']);
 
     await click('Try again');
     await settled();
@@ -991,9 +991,12 @@ describe('polling', () => {
     await pass(1000);
     slow.resolve({ data: { state: 'sending' } });
     await pass(0);
-    const total = reads();
+    const readsHere = () =>
+      comvorSuggestions.read.mock.calls.filter(([id]) => id === otherChatId)
+        .length;
+    const total = readsHere();
     await pass(10000);
-    expect(reads()).toBe(total + 5);
+    expect(readsHere()).toBe(total + 5);
   });
 
   it('stops for another chat, and when the card is gone', async () => {
@@ -1139,7 +1142,7 @@ describe('a suggestion that may still come late', () => {
 });
 
 describe('when comvor-api does not answer', () => {
-  it.each([401, 404, 429, 500, 503])(
+  it.each([401, 403, 404, 429])(
     'shows nothing on a first %s, and does not keep asking',
     async status => {
       comvorSuggestions.read.mockRejectedValue(failure(status, {}));
@@ -1919,18 +1922,21 @@ describe('a press nobody can tell about', () => {
     expect(card().text()).not.toContain(UNSURE);
   });
 
+  // Longer than the 90 seconds for which it is followed.
   it.each([
-    [80000, false],
-    [100000, true],
-  ])('after %s ms in another chat, is unsure: %s', async (away, isUnsure) => {
+    ['is told', false],
+    ['is not told', true],
+  ])('when it %s in another chat, is unsure: %s', async (_, isUnsure) => {
     await show('ready_reply');
     await click('Edit');
     await settled();
     await input().setValue('My own words');
     await click('Send');
-    reading('none');
+    if (isUnsure) comvorSuggestions.read.mockRejectedValue(failure(503));
+    else reading('none');
     store.commit('select', otherChatId);
-    await pass(away);
+    await pass(100000);
+    reading('none');
     store.commit('select', chatId);
     await settled();
 
@@ -1944,7 +1950,7 @@ describe('a press nobody can tell about', () => {
     expect(labels()).toEqual(['Move to reply box']);
   });
 
-  it('counts from the last look, not from the press', async () => {
+  it('is sent when it was followed in another chat until it was over', async () => {
     await show('ready_order');
     reading('sending_order');
     await click('Send and place order');
