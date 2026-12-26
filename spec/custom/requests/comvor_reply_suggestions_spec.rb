@@ -162,6 +162,26 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       expect(sent_headers).to eq([{ 'X-Comvor-Newest-Message-Id' => newest.id.to_s, 'X-Comvor-Newest-Message-At' => '1800000000' }] * 2)
     end
 
+    it 'is the last of several that came one after the other' do
+      messages = Array.new(3) { |minute| message(message_type: :incoming, created_at: (10 - minute).minutes.ago) }
+
+      expect(sent_headers.pluck('X-Comvor-Newest-Message-Id')).to eq([messages.last.id.to_s] * 2)
+    end
+
+    it 'is never one of another chat of the account' do
+      newest = message(message_type: :incoming)
+      create(:message, account: account, inbox: inbox, conversation: create(:conversation, account: account, inbox: inbox), message_type: :incoming)
+
+      expect(sent_headers.pluck('X-Comvor-Newest-Message-Id')).to eq([newest.id.to_s] * 2)
+    end
+
+    it 'is never a private one, which comvor-api does not get' do
+      newest = message(message_type: :incoming)
+      message(message_type: :incoming, private: true)
+
+      expect(sent_headers.pluck('X-Comvor-Newest-Message-Id')).to eq([newest.id.to_s] * 2)
+    end
+
     it 'is left out when there is none' do
       message(message_type: :outgoing)
 
@@ -293,6 +313,14 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       post "#{card_url}/suggestions/41/send?text=injected&actions[][kind]=close&actions[][picked]=true", params: {}, headers: headers, as: :json
 
       expect(sent).to eq({})
+    end
+
+    it 'takes an object with white space before it' do
+      stub = stub_press('send').with(body: { text: 'Hi' }.to_json)
+
+      post "#{card_url}/suggestions/41/send", params: "\n {\"text\":\"Hi\"}", headers: headers.merge('CONTENT_TYPE' => 'application/json')
+
+      expect(stub).to have_been_requested.once
     end
 
     # Rails refuses this one itself, before the controller.

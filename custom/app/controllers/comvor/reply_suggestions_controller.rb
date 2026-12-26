@@ -107,10 +107,11 @@ class Comvor::ReplySuggestionsController < Api::V1::Accounts::BaseController
 
   # The browser shows a customer's message before comvor-api has it. Knowing
   # which one is the newest, comvor-api neither offers nor sends an answer to an
-  # older one. "+ 0" keeps the planner on this conversation's own messages: for
+  # older one. It never gets a private message, so that is not the newest.
+  # "+ 0" keeps the planner on this conversation's own messages: for
   # a plain ORDER BY id LIMIT 1 it may walk the whole table from its end.
   def newest_message_headers
-    id, created_at = @conversation.messages.incoming.reorder(Arel.sql('messages.id + 0 DESC')).pick(:id, :created_at)
+    id, created_at = @conversation.messages.incoming.where(private: false).reorder(Arel.sql('messages.id + 0 DESC')).pick(:id, :created_at)
     return {} unless id
 
     { 'X-Comvor-Newest-Message-Id' => id.to_s, 'X-Comvor-Newest-Message-At' => created_at.to_i.to_s }
