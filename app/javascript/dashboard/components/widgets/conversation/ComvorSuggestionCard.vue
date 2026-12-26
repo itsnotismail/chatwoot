@@ -5,6 +5,7 @@ import { useResizeObserver } from '@vueuse/core';
 import { useMapGetter, useStore } from 'dashboard/composables/store';
 import { useComvorSuggestion } from 'dashboard/composables/useComvorSuggestion';
 import {
+  formatMinor,
   isTextChanged,
   isTextIn,
   joinTextParts,
@@ -16,7 +17,7 @@ import {
   removeSignature,
 } from 'dashboard/helper/editorHelper';
 import { REPLY_EDITOR_MODES } from 'dashboard/components/widgets/WootWriter/constants';
-import { MESSAGE_TYPE } from 'shared/constants/messages';
+import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
 import wootConstants from 'dashboard/constants/globals';
@@ -37,6 +38,7 @@ const { t } = useI18n();
 
 const currentChat = useMapGetter('getSelectedChat');
 const accountId = useMapGetter('getCurrentAccountId');
+const currentUserId = useMapGetter('getCurrentUserID');
 const messageSignature = useMapGetter('getMessageSignature');
 const getDraft = useMapGetter('draftMessages/get');
 const getInbox = useMapGetter('inboxes/getInbox');
@@ -46,25 +48,41 @@ const conversationId = computed(() =>
     ? null
     : currentChat.value.id
 );
+const messages = computed(() => currentChat.value.messages || []);
 // Messages of this browser that are still on their way have a text id.
-const lastMessage = computed(() =>
-  (currentChat.value.messages || []).findLast(
-    ({ id, message_type: type }) =>
-      Number.isInteger(id) && type !== MESSAGE_TYPE.ACTIVITY
-  )
-);
-// By id and without private ones, as Rails tells comvor-api: messages may arrive
-// in another order.
-const newestMessageId = computed(() =>
-  (currentChat.value.messages || []).reduce(
-    (newest, { id, message_type: type, private: isPrivate }) =>
-      type === MESSAGE_TYPE.INCOMING &&
-      !isPrivate &&
-      Number.isInteger(id) &&
-      id > newest
-        ? id
+const isLastMessage = ({ id, message_type: type }) =>
+  Number.isInteger(id) && type !== MESSAGE_TYPE.ACTIVITY;
+const lastMessage = computed(() => messages.value.findLast(isLastMessage));
+// By id, because messages may arrive in another order.
+const newestIdOf = isCounted =>
+  messages.value.reduce(
+    (newest, message) =>
+      Number.isInteger(message.id) && message.id > newest && isCounted(message)
+        ? message.id
         : newest,
     0
+  );
+// Without private ones, as Rails tells comvor-api.
+const newestMessageId = computed(() =>
+  newestIdOf(
+    message =>
+      message.message_type === MESSAGE_TYPE.INCOMING && !message.private
+  )
+);
+const isReply = message =>
+  message.message_type === MESSAGE_TYPE.OUTGOING && !message.private;
+// This person's, from here, another tab or the phone. A bot can have the same id.
+const newestReplyId = computed(() =>
+  newestIdOf(
+    message =>
+      isReply(message) &&
+      message.sender?.id === currentUserId.value &&
+      message.sender.type !== 'agent_bot'
+  )
+);
+const isReplyOnItsWay = computed(() =>
+  messages.value.some(
+    message => isReply(message) && message.status === MESSAGE_STATUS.PROGRESS
   )
 );
 
@@ -76,6 +94,7 @@ const {
   notice,
   question,
   isSending,
+  isReplying,
   isEditLive,
   isSettling,
   settle,
@@ -86,6 +105,7 @@ const {
   dismiss,
   startEdit,
   closeEdit,
+  takeEdit,
   tryAgain,
   hideUnsure,
   hideNotice,
@@ -98,10 +118,14 @@ const {
   conversationId,
   lastMessageId: computed(() => lastMessage.value?.id),
   newestMessageId,
+  newestOfAllId: computed(() => newestIdOf(() => true)),
+  newestReplyId,
+  isReplyOnItsWay,
   updatedAt: computed(() => currentChat.value.updated_at),
 });
 
-// --- the reply box: while a person writes there, the card folds to one line ---
+// --- the reply box: while a person writes there, and until comvor-api was asked
+// after they sent it, the card folds to one line ---
 
 const replyDraftKey = computed(
   () => `draft-${currentChat.value.id}-${REPLY_EDITOR_MODES.REPLY}`
@@ -134,13 +158,13 @@ const MOVING_TAKES = 1500;
 watch(ownText, () => {
   if (Date.now() - movedAt > MOVING_TAKES) isUnfolded.value = false;
 });
-watch(session, () => {
+watch([session, isReplying], () => {
   isUnfolded.value = false;
 });
 
 const isFolded = computed(
   () =>
-    (!!ownText.value || isPrivateNote.value) &&
+    (!!ownText.value || isPrivateNote.value || isReplying.value) &&
     !isUnfolded.value &&
     !isSending.value &&
     (view.value === 'card' || (view.value === 'edit' && isEditLive.value))
@@ -156,6 +180,7 @@ const showsWhy = ref(false);
 const canExpand = ref(false);
 const hasMoreBelow = ref(false);
 const isScrollable = ref(false);
+const showsTotal = ref(false);
 
 const kind = computed(() => suggestion.value?.kind);
 const isOrder = computed(() => kind.value === 'order');
@@ -184,6 +209,16 @@ const piecesOf = part =>
       ],
     })
   );
+const totalText = computed(() =>
+  hasOrder.value
+    ? t('COMVOR_SUGGESTION.ORDER.TOTAL', {
+        amount: formatMinor(
+          suggestion.value.order.total_minor,
+          suggestion.value.order.currency
+        ),
+      })
+    : ''
+);
 const pickedActions = computed(() =>
   (suggestion.value?.actions || []).filter(action => action.picked)
 );
@@ -228,9 +263,10 @@ const staleText = computed(() => {
       t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP')
     );
   }
-  const isAnswered =
-    lastMessage.value &&
-    lastMessage.value.message_type !== MESSAGE_TYPE.INCOMING;
+  const last = messages.value.findLast(
+    message => isLastMessage(message) && !message.private
+  );
+  const isAnswered = last && last.message_type !== MESSAGE_TYPE.INCOMING;
   return !isNewComing.value && isAnswered
     ? t('COMVOR_SUGGESTION.NOTICE.ALREADY_ANSWERED')
     : t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
@@ -246,6 +282,19 @@ const failureText = computed(
 );
 // The same press would only fail again.
 const canTryAgain = computed(() => session.value?.failure !== 'BROKEN');
+
+// The row below an edit that cannot be sent now.
+const isLost = computed(
+  () => !!failureText.value && (!!session.value.press || !!edit.value?.isUnsure)
+);
+const editText = computed(() =>
+  [
+    failureText.value || staleText.value,
+    isLost.value && t('COMVOR_SUGGESTION.NOTICE.UNSURE'),
+  ]
+    .filter(Boolean)
+    .join(' ')
+);
 
 // Where the focus goes after a press. Safari does not focus a button that is
 // clicked, so the press itself says it, not the button that had the focus.
@@ -364,12 +413,18 @@ const canSaveNote = computed(
     !question.value.isSaving
 );
 
-// An order may take more room: the whole message should show before the press.
+// An order may take more room: the whole message should show before the press. In
+// a very low window (a browser zoomed to 200 %) the card and the reply box do not
+// fit together. There the card keeps its height, up to what fits below the header
+// of the chat, and the two scroll (MessagesView).
 const heightClass = computed(() => {
   if (line.value) return '';
-  return hasOrder.value && shown.value === 'card'
-    ? 'max-h-[64dvh]'
-    : 'max-h-[48dvh]';
+  return [
+    hasOrder.value && shown.value === 'card'
+      ? 'max-h-[64dvh]'
+      : 'max-h-[48dvh]',
+    '[@media(max-height:560px)]:max-h-[calc(100dvh-8rem)]',
+  ];
 });
 
 const isShown = computed(() => shown.value !== 'none');
@@ -432,16 +487,48 @@ const move = (theirs, left, text) => {
 const leaveEdit = () => {
   if (isSettling.value) return;
   const theirs = session.value;
-  const left = theirs.edit;
+  const left = takeEdit();
   const text = left.text.trim();
-  theirs.edit = null;
   if (isTextChanged(left) && text) move(theirs, left, text);
 };
+
+const editButtons = computed(() => {
+  const isTyped = isTextChanged(edit.value);
+  const tryIt = {
+    label: t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN'),
+    run: tryAgain,
+  };
+  const leaveIt = {
+    label: isTyped
+      ? t('COMVOR_SUGGESTION.NOTICE.MOVE_TEXT')
+      : t('COMVOR_SUGGESTION.DISMISS'),
+    variant: 'solid',
+    run: leaveEdit,
+  };
+  if (isLost.value) {
+    const label = isTyped ? leaveIt.label : t('COMVOR_SUGGESTION.CLOSE');
+    return [{ label, run: leaveEdit }, tryIt];
+  }
+  if (failureText.value && canTryAgain.value) return [tryIt];
+  if (failureText.value && !isTyped) {
+    return [
+      {
+        label: t('COMVOR_SUGGESTION.CANCEL'),
+        run: () => press(closeEdit, 'edit'),
+      },
+    ];
+  }
+  if (!failureText.value && isNewComing.value) {
+    leaveIt.label = t('COMVOR_SUGGESTION.NOTICE.SEE_NEW');
+  }
+  return [leaveIt];
+});
 
 // --- focus, keyboard, screen readers ---
 
 const root = ref(null);
 const body = ref(null);
+const total = ref(null);
 const editButton = ref(null);
 
 const textInput = () => root.value?.querySelector('textarea');
@@ -517,6 +604,9 @@ const saveNoteOrFix = async () => {
 };
 
 const announcement = ref('');
+watch(session, () => {
+  announcement.value = '';
+});
 const announce = async text => {
   announcement.value = '';
   await nextTick();
@@ -526,8 +616,7 @@ const announce = async text => {
 // One short sentence when something is new or decided. "Writing" is not said:
 // it follows every message of the customer.
 const news = computed(() => {
-  if (shown.value === 'edit' && failureText.value) return failureText.value;
-  if (staleText.value) return staleText.value;
+  if (shown.value === 'edit' && editText.value) return editText.value;
   if (isSending.value && ['card', 'edit'].includes(shown.value)) {
     return t('COMVOR_SUGGESTION.SENDING');
   }
@@ -562,6 +651,9 @@ const measure = () => {
   const below = element.scrollHeight - element.clientHeight - element.scrollTop;
   hasMoreBelow.value = below > 4;
   isScrollable.value = element.scrollHeight > element.clientHeight + 1;
+  // Without the room that the total itself takes, or it would come and go.
+  const room = element.clientHeight + (total.value?.offsetHeight || 0);
+  showsTotal.value = hasOrder.value && element.scrollHeight > room + 1;
   if (!isExpanded.value) {
     canExpand.value = [...element.querySelectorAll('[data-clamp]')].some(
       text => text.scrollHeight > text.clientHeight + 2
@@ -633,7 +725,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
     :role="isShown ? 'region' : null"
     :aria-label="isShown ? t('COMVOR_SUGGESTION.TITLE') : null"
     :data-wide="width"
-    class="group/suggestion relative flex min-h-0 flex-col !outline-none"
+    class="group/suggestion relative flex min-h-0 flex-col !outline-none [@media(max-height:560px)]:shrink-0"
     @keydown.enter="onEnter"
   >
     <div class="sr-only" aria-live="polite" data-testid="suggestion-news">
@@ -645,6 +737,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
       class="mx-2 mb-2 flex min-h-0 flex-col rounded-xl border border-solid border-n-iris-6 bg-n-iris-2 text-sm leading-normal text-n-slate-12"
       :class="heightClass"
       :data-view="shown"
+      :data-comvor-tall="line ? null : ''"
       :data-comvor-suggestion="
         hasOrder && shown === 'card' ? 'order' : 'message'
       "
@@ -926,48 +1019,6 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                     />
                   </div>
                 </div>
-
-                <template v-if="shown === 'card'">
-                  <div
-                    v-for="action in pickedActions"
-                    :key="action.kind"
-                    class="font-semibold"
-                    data-testid="suggestion-action"
-                  >
-                    {{ action.line }}
-                  </div>
-                </template>
-                <div
-                  v-else-if="isEditLive && edit.actions.length"
-                  class="-mb-1 -mt-1.5"
-                  data-testid="suggestion-actions"
-                >
-                  <label
-                    v-for="action in edit.actions"
-                    :key="action.kind"
-                    class="flex min-h-11 cursor-pointer items-start gap-2.5 pt-2 !leading-normal"
-                  >
-                    <Checkbox
-                      v-model="action.picked"
-                      :disabled="isSending"
-                      class="mt-0.5 shrink-0 [&>input:checked]:!bg-n-brand [&>input:not(:checked)]:!bg-transparent"
-                    />
-                    <span class="min-w-0">
-                      {{ action.edit_label }}
-                      <span
-                        v-if="action.picked && action.sentence"
-                        dir="auto"
-                        class="block text-xs font-normal text-n-slate-11 [overflow-wrap:anywhere]"
-                      >
-                        {{
-                          t('COMVOR_SUGGESTION.ADDS', {
-                            sentence: action.sentence,
-                          })
-                        }}
-                      </span>
-                    </span>
-                  </label>
-                </div>
               </template>
             </template>
           </div>
@@ -984,40 +1035,80 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
         >
           {{ noteError }}
         </div>
+        <!-- What the press will do, never scrolled away: nobody should approve
+             what they did not see -->
+        <div
+          v-if="shown === 'card'"
+          class="shrink-0 px-3 font-semibold"
+          :class="{ 'pt-1.5': showsTotal || pickedActions.length }"
+        >
+          <div
+            v-if="showsTotal"
+            ref="total"
+            class="text-end tabular-nums"
+            data-testid="suggestion-total"
+          >
+            {{ totalText }}
+          </div>
+          <div
+            v-for="action in pickedActions"
+            :key="action.kind"
+            data-testid="suggestion-action"
+          >
+            {{ action.line }}
+          </div>
+        </div>
+        <div
+          v-else-if="shown === 'edit' && isEditLive && edit.actions.length"
+          class="shrink-0 px-3"
+          data-testid="suggestion-actions"
+        >
+          <label
+            v-for="action in edit.actions"
+            :key="action.kind"
+            class="flex min-h-11 cursor-pointer items-start gap-2.5 pt-2 !leading-normal"
+          >
+            <Checkbox
+              v-model="action.picked"
+              :disabled="isSending"
+              class="mt-0.5 shrink-0 [&>input:checked]:!bg-n-brand [&>input:not(:checked)]:!bg-transparent"
+            />
+            <span class="min-w-0">
+              {{ action.edit_label }}
+              <span
+                v-if="action.picked && action.sentence"
+                dir="auto"
+                class="block text-xs font-normal text-n-slate-11 [overflow-wrap:anywhere]"
+              >
+                {{ t('COMVOR_SUGGESTION.ADDS', { sentence: action.sentence }) }}
+              </span>
+            </span>
+          </label>
+        </div>
         <!-- Exactly one of these rows shows, and at most one Send -->
         <div
-          v-if="shown === 'edit' && (!isEditLive || failureText)"
+          v-if="shown === 'edit' && editText"
           class="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1.5 pe-2 ps-3"
         >
           <div class="min-w-0 flex-1 basis-48 py-1.5" dir="auto">
-            {{ failureText || staleText }}
+            {{ editText }}
           </div>
-          <Button
-            v-if="failureText && canTryAgain"
-            type="button"
-            variant="outline"
-            color="slate"
-            :label="t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN')"
-            :class="[PRESS, NO_HOVER.outline]"
-            class="ms-auto !text-n-slate-12"
-            @click="tryAgain"
-          />
-          <Button
-            v-else-if="!failureText || isTextChanged(edit)"
-            type="button"
-            variant="solid"
-            color="blue"
-            :label="
-              isNewComing && !failureText
-                ? t('COMVOR_SUGGESTION.NOTICE.SEE_NEW')
-                : isTextChanged(edit)
-                  ? t('COMVOR_SUGGESTION.NOTICE.MOVE_TEXT')
-                  : t('COMVOR_SUGGESTION.DISMISS')
-            "
-            :class="[PRESS, NO_HOVER.solid]"
-            class="ms-auto"
-            @click="leaveEdit"
-          />
+          <div class="ms-auto flex flex-wrap justify-end gap-2">
+            <Button
+              v-for="button in editButtons"
+              :key="button.label"
+              type="button"
+              :variant="button.variant || 'outline'"
+              :color="button.variant ? 'blue' : 'slate'"
+              :label="button.label"
+              :class="[
+                PRESS,
+                NO_HOVER[button.variant || 'outline'],
+                !button.variant && '!text-n-slate-12',
+              ]"
+              @click="button.run()"
+            />
+          </div>
         </div>
         <div
           v-else
