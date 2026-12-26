@@ -14,14 +14,22 @@ import {
   changesToSend,
   hasSomethingToSend,
   isCorrected,
+  isEditChanged,
   isTextChanged,
   openEdit,
   readCard,
 } from 'dashboard/helper/comvorSuggestionHelper';
 
 const SECOND = 1000;
-const POLL_FOR = 90 * SECOND;
-const RETRY_AFTER = 2 * SECOND;
+// How long a press is followed. After a longer gap its outcome is not known:
+// a refusal is only reported for a while.
+const PRESS_FOR = 90 * SECOND;
+const WRITING_FOR = 150 * SECOND;
+const PRESS_POLL = 2 * SECOND;
+const RETRY_AFTER = 3 * SECOND;
+// A changed chat is read this much later. One message of a customer changes the
+// chat several times, and this makes one read of all of them.
+const CHANGES_TAKE = 1 * SECOND;
 const ASK_FOR = 30 * SECOND;
 const NOTHING_HERE_FOR = 5 * 60 * SECOND;
 const NO_ANSWER_FOR = 60 * SECOND;
@@ -38,7 +46,10 @@ const sessions = new Map();
 
 // Which accounts ever had an answer. One that never had is asked only now and
 // then, so an account without suggestions makes no stream of failing calls.
-const accounts = new Map();
+const answeredAccounts = new Set();
+// Until when an account, or one chat of an account that did have an answer, is
+// left alone.
+const pausedUntil = new Map();
 
 const questionTimers = new WeakMap();
 
@@ -48,34 +59,46 @@ const newSession = (accountId, conversationId) =>
     conversationId,
     card: null,
     isLoaded: false, // the card was read since this chat was opened
-    isFailed: false, // comvor-api cannot be reached
-    isExpired: false, // asked for 90 seconds
+    readUpTo: null, // the newest message when the last answered read began
+    failure: '', // UNREACHABLE, TOO_MANY, BROKEN
+    isExpired: false, // asked for as long as it makes sense
     misses: 0,
     reading: null,
     readAgain: false,
     busy: '', // the press whose answer is not back yet: send, dismiss
     press: null, // a Send whose outcome is not known yet
+    unsure: null, // a Send whose outcome cannot be known any more
     edit: null,
+    moving: null, // an edit whose text is on its way to the reply box
     question: null, // after a press: what was wrong, and the note
     hiddenNotices: [],
   });
 
-const accountOf = accountId => {
-  if (!accounts.has(accountId)) {
-    accounts.set(accountId, { hasAnswered: false, quietUntil: 0 });
-  }
-  return accounts.get(accountId);
-};
+const keyOf = theirs => `${theirs.accountId}:${theirs.conversationId}`;
+
+const isPaused = theirs =>
+  [theirs.accountId, keyOf(theirs)].some(
+    key => pausedUntil.get(key) > Date.now()
+  );
+
+const failureOf = status =>
+  ({ 429: 'TOO_MANY', 400: 'BROKEN' })[status] || 'UNREACHABLE';
+
+// With these a press was turned away before anything was done.
+const TURNED_AWAY = [400, 401, 403, 404, 429];
 
 const isWorthKeeping = session =>
   !!session.busy ||
   !!session.press ||
-  isTextChanged(session.edit) ||
+  !!session.unsure ||
+  !!session.moving ||
+  isEditChanged(session.edit) ||
   session.question?.step === 'form';
 
 const isShowingSomething = session =>
   !!session.edit ||
   !!session.press ||
+  !!session.unsure ||
   (!!session.card && session.card.state !== 'none');
 
 /**
@@ -83,12 +106,14 @@ const isShowingSomething = session =>
  * press is one request.
  *
  * @param {Object} chat - refs or getters: accountId, conversationId (empty
- *   when there is nothing to show a card for), lastMessageId, updatedAt
+ *   when there is nothing to show a card for), lastMessageId, newestMessageId
+ *   (the customer's), updatedAt
  */
 export function useComvorSuggestion({
   accountId,
   conversationId,
   lastMessageId,
+  newestMessageId,
   updatedAt,
 }) {
   const session = ref(null);
@@ -97,6 +122,7 @@ export function useComvorSuggestion({
   const sentCount = ref(0);
 
   let pollTimer = null;
+  let changeTimer = null;
   let settleTimer = null;
   let polledFor = '';
   let polledSince = 0;
@@ -104,6 +130,13 @@ export function useComvorSuggestion({
   const isCurrent = theirs => session.value === theirs;
   const isTabHidden = () => document.visibilityState === 'hidden';
   const stopPolling = () => clearTimeout(pollTimer);
+
+  // Until its messages are loaded, a chat may know only its last one.
+  const newestKnown = () => unref(newestMessageId) || unref(lastMessageId) || 0;
+  // The customer wrote, and no read since then was answered. The suggestion on
+  // the card may be for the message before, so it cannot be sent.
+  const isBehind = theirs =>
+    isCurrent(theirs) && unref(newestMessageId) > theirs.readUpTo;
 
   const call = (theirs, id, action, body) =>
     comvorSuggestions.press(theirs.conversationId, id, action, body);
@@ -137,11 +170,26 @@ export function useComvorSuggestion({
     closeQuestionLater(theirs, ASK_FOR);
   };
 
-  // Nothing was sent, or nobody can tell. Text a person typed stays.
+  // The suggestion is gone and was not sent. Text a person typed stays.
   const keepTypedText = (theirs, extra = {}) => {
     theirs.edit = isTextChanged(theirs.edit)
       ? { ...theirs.edit, ...extra }
       : null;
+  };
+
+  const endUnsure = (theirs, { id }) => {
+    theirs.press = null;
+    theirs.unsure = isTextChanged(theirs.edit) ? null : { id };
+    keepTypedText(theirs, { isUnsure: true });
+  };
+
+  // A later answer can still tell what a press came to.
+  const endDoubt = (theirs, card) => {
+    const isAbout = id => [card.refusedId, card.suggestion?.id].includes(id);
+    if (theirs.unsure && isAbout(theirs.unsure.id)) theirs.unsure = null;
+    if (theirs.edit?.isUnsure && isAbout(theirs.edit.id)) {
+      theirs.edit.isUnsure = false;
+    }
   };
 
   const settlePress = (theirs, card) => {
@@ -150,17 +198,17 @@ export function useComvorSuggestion({
 
     const isAboutPress = card.suggestion?.id === press.id;
     if (card.state === 'sending' && isAboutPress) {
-      press.isAccepted = true;
+      press.seenAt = Date.now();
       return;
     }
 
     theirs.press = null;
-    if (card.notice?.suggestion_id === press.id || card.isUnknown) {
+    if (card.refusedId === press.id) {
       keepTypedText(theirs);
     } else if (card.state === 'ready' && isAboutPress) {
       // Given back: the card, or the edit, is simply there again.
-    } else if (!press.isAccepted) {
-      keepTypedText(theirs, { isUnsure: true });
+    } else if (card.isUnknown || Date.now() - press.seenAt > PRESS_FOR) {
+      endUnsure(theirs, press);
     } else {
       theirs.edit = null;
       if (press.isCorrected) ask(theirs, { ...press, isSent: true });
@@ -170,9 +218,10 @@ export function useComvorSuggestion({
 
   const apply = (theirs, card) => {
     theirs.isLoaded = true;
-    theirs.isFailed = false;
+    theirs.failure = '';
     theirs.isExpired = false;
     theirs.misses = 0;
+    endDoubt(theirs, card);
     settlePress(theirs, card);
     theirs.card = card;
   };
@@ -185,7 +234,9 @@ export function useComvorSuggestion({
     if (isTabHidden() || theirs.busy) return;
 
     const delay =
-      theirs.misses || theirs.press ? RETRY_AFTER : theirs.card?.pollAfterMs;
+      (theirs.misses && RETRY_AFTER) ||
+      (theirs.press && PRESS_POLL) ||
+      theirs.card?.pollAfterMs;
     if (!delay) return;
 
     const { state, suggestion, notice } = theirs.card || {};
@@ -199,9 +250,10 @@ export function useComvorSuggestion({
       polledSince = Date.now();
     }
 
-    if (Date.now() - polledSince + delay > POLL_FOR) {
+    const pollFor = sendingId ? PRESS_FOR : WRITING_FOR;
+    if (Date.now() - polledSince + delay > pollFor) {
       theirs.isExpired = true;
-      if (sendingId) theirs.isFailed = true;
+      if (sendingId) theirs.failure = 'UNREACHABLE';
       return;
     }
     // eslint-disable-next-line no-use-before-define
@@ -209,46 +261,56 @@ export function useComvorSuggestion({
   };
 
   const missed = (theirs, status) => {
-    const account = accountOf(theirs.accountId);
     const isNothingHere = status === 404;
-    if (!account.hasAnswered) {
-      account.quietUntil =
-        Date.now() + (isNothingHere ? NOTHING_HERE_FOR : NO_ANSWER_FOR);
+    const hasAnswered = answeredAccounts.has(theirs.accountId);
+    if (isNothingHere || !hasAnswered) {
+      pausedUntil.set(
+        hasAnswered ? keyOf(theirs) : theirs.accountId,
+        Date.now() + (isNothingHere ? NOTHING_HERE_FOR : NO_ANSWER_FOR)
+      );
     }
 
     if (isNothingHere) {
-      // Switched off, or only this chat has none: the next 404 decides.
-      account.hasAnswered = false;
-      theirs.press = null;
-      keepTypedText(theirs, { isUnsure: true });
+      if (theirs.press) endUnsure(theirs, theirs.press);
+      else keepTypedText(theirs, { isCutOff: true });
       theirs.card = EMPTY_CARD;
       theirs.isLoaded = true;
-      theirs.isFailed = false;
+      theirs.failure = '';
       return;
     }
-    if (!isShowingSomething(theirs)) return;
 
-    // One more try by itself, then the person decides.
+    // A few more tries by itself, then the person decides. Without a card
+    // there is nothing to decide about, but a new message may well get one.
+    // An account that never had an answer is paused, and tries nothing here.
+    const isNewMessage = isBehind(theirs);
+    if (!isNewMessage && !isShowingSomething(theirs)) return;
+
     theirs.misses += 1;
-    if (theirs.misses > 1) {
-      theirs.misses = 0;
-      theirs.isFailed = true;
+    if (theirs.misses <= (isNewMessage ? 2 : 1)) {
+      schedule(theirs);
       return;
     }
-    schedule(theirs);
+    theirs.misses = 0;
+    if (isShowingSomething(theirs)) theirs.failure = failureOf(status);
   };
 
   async function read(theirs = session.value) {
     if (!theirs || !isCurrent(theirs) || isTabHidden()) return;
     // The answer to the press is on its way, and a read follows it.
     if (theirs.busy) return;
-    if (accountOf(theirs.accountId).quietUntil > Date.now()) return;
+    if (isPaused(theirs)) {
+      theirs.isLoaded = true; // what was kept here may show
+      return;
+    }
     if (theirs.reading) {
       theirs.readAgain = true;
       return;
     }
 
     stopPolling();
+    clearTimeout(changeTimer);
+    changeTimer = null;
+    const readUpTo = newestKnown();
     const ticket = Symbol('read');
     theirs.reading = ticket;
     theirs.readAgain = false;
@@ -265,10 +327,8 @@ export function useComvorSuggestion({
     theirs.reading = null;
 
     if (card) {
-      Object.assign(accountOf(theirs.accountId), {
-        hasAnswered: true,
-        quietUntil: 0,
-      });
+      answeredAccounts.add(theirs.accountId);
+      theirs.readUpTo = readUpTo;
       apply(theirs, card);
       schedule(theirs);
     } else {
@@ -279,7 +339,15 @@ export function useComvorSuggestion({
 
   const readFresh = () => {
     polledFor = '';
+    session.value.misses = 0;
     read();
+  };
+
+  const readSoon = () => {
+    changeTimer ??= setTimeout(() => {
+      changeTimer = null;
+      read();
+    }, CHANGES_TAKE);
   };
 
   // --- which chat ---
@@ -287,11 +355,13 @@ export function useComvorSuggestion({
   const leave = theirs => {
     if (!theirs) return;
     stopPolling();
+    clearTimeout(changeTimer);
+    changeTimer = null;
     theirs.reading = null;
     theirs.misses = 0;
     if (!isWorthKeeping(theirs)) {
       clearTimeout(questionTimers.get(theirs));
-      sessions.delete(`${theirs.accountId}:${theirs.conversationId}`);
+      sessions.delete(keyOf(theirs));
     }
   };
 
@@ -308,6 +378,7 @@ export function useComvorSuggestion({
     session.value = sessions.get(key);
     // What was kept is old: it shows once it was read again.
     session.value.isLoaded = false;
+    session.value.readUpTo ??= newestKnown();
     readFresh();
   };
 
@@ -315,22 +386,30 @@ export function useComvorSuggestion({
     [
       () => `${unref(accountId)}:${unref(conversationId)}`,
       () => unref(lastMessageId),
+      () => unref(newestMessageId),
       () => unref(updatedAt),
     ],
-    ([chat], [previousChat] = []) => {
-      if (chat === previousChat) {
-        read();
+    (
+      [chat, last, newest],
+      [previousChat, previousLast, previousNewest] = []
+    ) => {
+      if (chat !== previousChat) {
+        leave(session.value);
+        enter();
         return;
       }
-      leave(session.value);
-      enter();
+      if (!session.value) return;
+      const hasWritten = newest !== previousNewest && isBehind(session.value);
+      if (hasWritten) session.value.misses = 0;
+      if (hasWritten || last !== previousLast) read();
+      else readSoon();
     },
     { immediate: true }
   );
 
   const onVisibilityChange = () => {
     if (isTabHidden()) stopPolling();
-    else readFresh();
+    else if (session.value) readFresh();
   };
   onMounted(() =>
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -381,12 +460,13 @@ export function useComvorSuggestion({
       !current.isLoaded &&
       !current.busy &&
       !current.press &&
-      !current.isFailed
+      !current.failure
     ) {
       return 'none';
     }
     if (edit.value) return 'edit';
-    if (current.isFailed) return 'failed';
+    if (current.unsure) return 'unsure';
+    if (current.failure) return 'failed';
 
     const { state } = current.card || EMPTY_CARD;
     if (isSending.value) {
@@ -428,10 +508,18 @@ export function useComvorSuggestion({
       session.value?.card?.state === 'ready' &&
       !session.value.busy &&
       !session.value.press &&
-      !session.value.isFailed &&
+      !session.value.failure &&
+      !isBehind(session.value) &&
       suggestion.value.can_reply === true &&
       (!edit.value || (isEditLive.value && hasSomethingToSend(edit.value)))
   );
+
+  // After a failure only the person asks again, or a new message does. One that
+  // came during the press found it busy, and is read about now.
+  const continueAfter = theirs => {
+    if (isBehind(theirs) && !theirs.press?.seenAt) read(theirs);
+    else if (!theirs.failure) schedule(theirs);
+  };
 
   const send = async () => {
     if (isSettling.value || !canSend.value) return;
@@ -442,7 +530,7 @@ export function useComvorSuggestion({
       kind,
       canSaveNote: theirs.card.canSaveNote,
       isCorrected: isCorrected(theirs.edit),
-      isAccepted: false, // comvor-api said it is working on it
+      seenAt: 0, // when comvor-api last said that it is working on it
     };
     theirs.busy = 'send';
     theirs.reading = null;
@@ -451,12 +539,14 @@ export function useComvorSuggestion({
     let refusal = null;
     try {
       await call(theirs, id, 'send', changesToSend(theirs.edit));
-      theirs.press.isAccepted = true;
+      theirs.press.seenAt = Date.now();
     } catch (error) {
-      if (error?.response?.status === 409) {
+      const status = error?.response?.status;
+      if (status === 409) {
         refusal = readCard(error.response.data);
       } else {
-        theirs.isFailed = true;
+        theirs.failure = failureOf(status);
+        if (TURNED_AWAY.includes(status)) theirs.press = null;
       }
     }
     theirs.busy = '';
@@ -467,8 +557,7 @@ export function useComvorSuggestion({
       keepTypedText(theirs);
       apply(theirs, refusal);
     }
-    // After a failure only the person asks again: Try again, or a new message.
-    if (!theirs.isFailed) schedule(theirs);
+    continueAfter(theirs);
   };
 
   const dismiss = async () => {
@@ -488,12 +577,10 @@ export function useComvorSuggestion({
       read(theirs);
     } catch (error) {
       theirs.busy = '';
-      if (error?.response?.status === 409) {
-        apply(theirs, readCard(error.response.data));
-        schedule(theirs);
-      } else {
-        theirs.isFailed = true;
-      }
+      const status = error?.response?.status;
+      if (status === 409) apply(theirs, readCard(error.response.data));
+      else theirs.failure = failureOf(status);
+      continueAfter(theirs);
     }
   };
 
@@ -506,9 +593,8 @@ export function useComvorSuggestion({
     if (!isSettling.value && !isSending.value) session.value.edit = null;
   };
 
-  const tryAgain = () => {
-    session.value.misses = 0;
-    readFresh();
+  const hideUnsure = () => {
+    if (!isSettling.value) session.value.unsure = null;
   };
 
   const hideNotice = () => {
@@ -563,6 +649,7 @@ export function useComvorSuggestion({
 
     try {
       await call(theirs, asked.id, 'note', { title, content });
+      if (theirs.question !== asked) return;
       asked.step = 'saved';
       closeQuestionLater(theirs, 3 * SECOND);
     } catch (error) {
@@ -591,7 +678,8 @@ export function useComvorSuggestion({
     dismiss,
     startEdit,
     closeEdit,
-    tryAgain,
+    tryAgain: readFresh,
+    hideUnsure,
     hideNotice,
     pickReason,
     openNote,

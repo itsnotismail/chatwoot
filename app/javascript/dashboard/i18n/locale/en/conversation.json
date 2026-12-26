@@ -481,6 +481,8 @@
     "NOTICE": {
       "UNREACHABLE": "Couldn't reach Comvor. Your reply box still works.",
       "TRY_AGAIN": "Try again",
+      "TOO_MANY": "Too many tries. Wait a moment, then try again.",
+      "BROKEN": "Something went wrong. Reload the page, then try again.",
       "UPDATE_APP": "This suggestion needs a newer version. Update the app, or refresh the page.",
       "WROTE_AGAIN": "The customer wrote again.",
       "ALREADY_ANSWERED": "A colleague already answered this.",

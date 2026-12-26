@@ -4,6 +4,8 @@ import {
   formatMinor,
   hasSomethingToSend,
   isCorrected,
+  isEditChanged,
+  isTextIn,
   joinTextParts,
   noticeLook,
   openEdit,
@@ -73,6 +75,34 @@ describe('readCard', () => {
         }),
     ],
     [
+      'a blank button label',
+      () =>
+        change('ready_reply', d => {
+          d.suggestion.main_button = ' ';
+        }),
+    ],
+    [
+      'an order whose button does not say so',
+      () =>
+        change('ready_order', d => {
+          d.suggestion.main_button = 'Send';
+        }),
+    ],
+    [
+      'a picked action without a line',
+      () =>
+        change('ready_reply_close', d => {
+          d.suggestion.actions[0].line = ' ';
+        }),
+    ],
+    [
+      'an action without a label',
+      () =>
+        change('ready_reply_close', d => {
+          d.suggestion.actions[0].edit_label = '';
+        }),
+    ],
+    [
       'an order without its order',
       () =>
         change('ready_order', d => {
@@ -134,6 +164,25 @@ describe('readCard', () => {
     ],
   ])('turns an answer with %s into the update notice', (_, make) => {
     expect(readCard(make()).isUnknown).toBe(true);
+  });
+
+  it('needs no line for an action that is not picked', () => {
+    const card = readCard(
+      change('ready_reply_close', d => {
+        Object.assign(d.suggestion.actions[0], { picked: false, line: '' });
+      })
+    );
+    expect(card.isUnknown).toBeUndefined();
+  });
+
+  it('tells which press was refused, also in an answer it does not know', () => {
+    const refused = d => {
+      d.notice.suggestion_id = 41;
+    };
+    expect(readCard(change('notice_no_answer', refused)).refusedId).toBe(41);
+    expect(readCard(change('unknown_notice_code', refused)).refusedId).toBe(41);
+    expect(readCard(fixture('unknown_kind')).refusedId).toBeNull();
+    expect(readCard(fixture('ready_reply')).refusedId).toBeNull();
   });
 
   it('ignores fields it does not know, and keeps polling an unknown answer', () => {
@@ -270,5 +319,34 @@ describe('an edit', () => {
     expect(hasSomethingToSend(edit('ready_reply_close', { text: '' }))).toBe(
       false
     );
+  });
+
+  it('is changed by a new text and by any tick', () => {
+    expect(isEditChanged(null)).toBe(false);
+    expect(isEditChanged(edit('ready_reply_close'))).toBe(false);
+    expect(isEditChanged(edit('ready_reply_close', { text: 'New' }))).toBe(
+      true
+    );
+    [true, false].forEach(picked => {
+      const ticked = openEdit(
+        change('ready_reply_close', d => {
+          d.suggestion.actions[0].picked = picked;
+        }).suggestion
+      );
+      ticked.actions[0].picked = !picked;
+      expect(isEditChanged(ticked)).toBe(true);
+    });
+  });
+});
+
+describe('isTextIn', () => {
+  it.each([
+    ['Hi!\n\n1 \\* 2 is\nfine.', 'Hi!\n1 * 2 is fine.', true],
+    ['Before. ޢައްދު ކިހިނެއް؟ After', 'ޢައްދު ކިހިނެއް؟', true],
+    ['', 'Hi', false],
+    ['Hi', 'Hi there', false],
+    ['ޢއދ', 'ޢައްދު', false],
+  ])('%j holds %j: %s', (draft, text, isIn) => {
+    expect(isTextIn(draft, text)).toBe(isIn);
   });
 });

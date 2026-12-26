@@ -33,4 +33,11 @@ describe('#ComvorSuggestionsAPI', () => {
       { timeout: 20000 }
     );
   });
+
+  // The proxy refuses a press whose body is not an object.
+  it('posts an empty object when there is nothing to say', () => {
+    comvorSuggestions.press(9, 41, 'dismiss');
+
+    expect(axiosMock.post.mock.lastCall[1]).toEqual({});
+  });
 });

@@ -8,6 +8,8 @@
 const STATES = ['none', 'writing', 'ready', 'sending', 'notice'];
 const KINDS = ['reply', 'order_summary', 'order', 'new_total'];
 const ACTION_KINDS = ['handover', 'close'];
+// The one label that says that the press places an order.
+const PLACE_ORDER = 'Send and place order';
 
 const LINE = { box: false, dismiss: false };
 const LINE_WITH_DISMISS = { box: false, dismiss: true };
@@ -36,6 +38,7 @@ export const noticeLook = code => NOTICES[code];
 
 const isText = value => typeof value === 'string';
 const isOptionalText = value => value === undefined || isText(value);
+const hasWords = value => isText(value) && !!value.trim();
 const isObject = value =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const isListOf = (value, isKnown) =>
@@ -54,11 +57,15 @@ const isKnownPart = part => {
   return part.type === 'buttons' && isListOf(part.options, isText);
 };
 
+// What a press also does is always written out: on the card when it is picked,
+// and beside its box in Edit.
 const isKnownAction = action =>
   isObject(action) &&
   ACTION_KINDS.includes(action.kind) &&
   typeof action.picked === 'boolean' &&
-  [action.line, action.edit_label, action.sentence].every(isText);
+  [action.line, action.edit_label, action.sentence].every(isText) &&
+  hasWords(action.edit_label) &&
+  (!action.picked || hasWords(action.line));
 
 const isKnownOrder = order =>
   isObject(order) &&
@@ -93,8 +100,9 @@ const isKnownSuggestion = suggestion => {
     isListOf(suggestion.actions, isKnownAction) &&
     (hasOrder ? isKnownOrder(order) : !order) &&
     isText(suggestion.text) &&
-    isText(suggestion.main_button) &&
-    !!suggestion.main_button
+    (kind === 'order'
+      ? suggestion.main_button === PLACE_ORDER
+      : hasWords(suggestion.main_button))
   );
 };
 
@@ -117,6 +125,7 @@ export const EMPTY_CARD = {
   state: 'none',
   suggestion: null,
   notice: null,
+  refusedId: null, // the suggestion whose press sent nothing
   canSaveNote: false,
   pollAfterMs: 0,
 };
@@ -126,6 +135,8 @@ export const readCard = data => {
   const pollAfterMs =
     answer.poll_after_ms > 0 ? Math.max(answer.poll_after_ms, 1000) : 0;
 
+  const refusedId = answer.notice?.suggestion_id || null;
+
   if (!isKnownAnswer(answer)) {
     return {
       ...EMPTY_CARD,
@@ -133,9 +144,9 @@ export const readCard = data => {
       isUnknown: true,
       notice: {
         code: UPDATE_APP,
-        suggestion_id:
-          answer.suggestion?.id || answer.notice?.suggestion_id || null,
+        suggestion_id: answer.suggestion?.id || refusedId,
       },
+      refusedId,
       pollAfterMs,
     };
   }
@@ -144,6 +155,7 @@ export const readCard = data => {
     state: answer.state,
     suggestion: hasSuggestion(answer.state) ? answer.suggestion : null,
     notice: answer.notice || null,
+    refusedId,
     canSaveNote: answer.can_save_note === true,
     pollAfterMs,
   };
@@ -221,4 +233,14 @@ export const changesToSend = edit => {
   if (actions.length) changes.actions = actions;
 
   return changes;
+};
+
+export const isEditChanged = edit =>
+  Object.keys(changesToSend(edit)).length > 0;
+
+// The reply box writes line breaks and signs in its own way, so only letters
+// and digits tell whether it took a text.
+export const isTextIn = (draft, text) => {
+  const plain = value => value.replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  return plain(draft).includes(plain(text));
 };

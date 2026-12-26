@@ -6,6 +6,7 @@ import { useMapGetter, useStore } from 'dashboard/composables/store';
 import { useComvorSuggestion } from 'dashboard/composables/useComvorSuggestion';
 import {
   isTextChanged,
+  isTextIn,
   joinTextParts,
   noticeLook,
   splitTokens,
@@ -52,6 +53,16 @@ const lastMessage = computed(() =>
       Number.isInteger(id) && type !== MESSAGE_TYPE.ACTIVITY
   )
 );
+// By id, as Rails tells comvor-api: messages may arrive in another order.
+const newestMessageId = computed(() =>
+  (currentChat.value.messages || []).reduce(
+    (newest, { id, message_type: type }) =>
+      type === MESSAGE_TYPE.INCOMING && Number.isInteger(id) && id > newest
+        ? id
+        : newest,
+    0
+  )
+);
 
 const {
   view,
@@ -72,6 +83,7 @@ const {
   startEdit,
   closeEdit,
   tryAgain,
+  hideUnsure,
   hideNotice,
   pickReason,
   openNote,
@@ -81,6 +93,7 @@ const {
   accountId,
   conversationId,
   lastMessageId: computed(() => lastMessage.value?.id),
+  newestMessageId,
   updatedAt: computed(() => currentChat.value.updated_at),
 });
 
@@ -195,6 +208,7 @@ const isNewComing = computed(() => {
 const staleText = computed(() => {
   if (!edit.value || isEditLive.value) return '';
   if (edit.value.isUnsure) return t('COMVOR_SUGGESTION.NOTICE.UNSURE');
+  if (edit.value.isCutOff) return t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE');
 
   const { state, isUnknown, notice: raw } = session.value.card;
   const isAboutEdit = isUnknown || raw?.suggestion_id === edit.value.id;
@@ -214,6 +228,17 @@ const staleText = computed(() => {
     ? t('COMVOR_SUGGESTION.NOTICE.ALREADY_ANSWERED')
     : t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
 });
+
+const failureText = computed(
+  () =>
+    ({
+      UNREACHABLE: t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE'),
+      TOO_MANY: t('COMVOR_SUGGESTION.NOTICE.TOO_MANY'),
+      BROKEN: t('COMVOR_SUGGESTION.NOTICE.BROKEN'),
+    })[session.value?.failure] || ''
+);
+// The same press would only fail again.
+const canTryAgain = computed(() => session.value?.failure !== 'BROKEN');
 
 // Where the focus goes after a press. Safari does not focus a button that is
 // clicked, so the press itself says it, not the button that had the focus.
@@ -247,9 +272,22 @@ const line = computed(() => {
       };
     case 'failed':
       return {
-        text: t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE'),
+        text: failureText.value,
+        buttons: canTryAgain.value
+          ? [{ label: t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN'), run: tryAgain }]
+          : [],
+      };
+    case 'unsure':
+      return {
+        text: t('COMVOR_SUGGESTION.NOTICE.UNSURE'),
         buttons: [
-          { label: t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN'), run: tryAgain },
+          isNewComing.value
+            ? { label: t('COMVOR_SUGGESTION.NOTICE.SEE_NEW'), run: hideUnsure }
+            : {
+                label: t('COMVOR_SUGGESTION.DISMISS'),
+                variant: 'ghost',
+                run: hideUnsure,
+              },
         ],
       };
     case 'notice':
@@ -348,21 +386,49 @@ const putInReplyBox = text => {
   emitter.emit(BUS_EVENTS.INSERT_INTO_NORMAL_EDITOR, joined);
 };
 
+// The reply box saves its text half a second after the last key, and when
+// another chat is opened. Seen there once, the text has arrived, whatever
+// happens to it next. If it did not arrive in time (the reply box is recording
+// audio, say), it comes back here, also in a chat that was left meanwhile, and
+// goes again when the reply box saves it late.
+const move = (theirs, left, text) => {
+  const key = replyDraftKey.value;
+  const draft = () => store.getters['draftMessages/get'](key);
+  const before = draft();
+  const hasArrived = () => draft() !== before && isTextIn(draft(), text);
+  const isGivenBack = () => theirs.edit === left;
+
+  const giveBack = () => {
+    if (!theirs.moving) return;
+    if (theirs.edit) {
+      setTimeout(giveBack, MOVING_TAKES);
+      return;
+    }
+    theirs.edit = left;
+    theirs.moving = null;
+  };
+  theirs.moving = left;
+  setTimeout(giveBack, MOVING_TAKES);
+
+  const stopWatching = store.watch(
+    () => hasArrived() || (!theirs.moving && !isGivenBack()),
+    () => {
+      stopWatching();
+      if (isGivenBack() && left.text.trim() === text) theirs.edit = null;
+      theirs.moving = null;
+    },
+    { flush: 'sync' }
+  );
+  putInReplyBox(text);
+};
+
 const leaveEdit = () => {
   if (isSettling.value) return;
   const theirs = session.value;
   const left = theirs.edit;
-  const key = replyDraftKey.value;
-  const before = getDraft.value(key);
+  const text = left.text.trim();
   theirs.edit = null;
-  if (!isTextChanged(left) || !left.text.trim()) return;
-
-  putInReplyBox(left.text.trim());
-  // The reply box saves its text within half a second. If it did not take the
-  // text (it is recording audio, say), the text comes back here.
-  setTimeout(() => {
-    if (getDraft.value(key) === before && !theirs.edit) theirs.edit = left;
-  }, MOVING_TAKES);
+  if (isTextChanged(left) && text) move(theirs, left, text);
 };
 
 // --- focus, keyboard, screen readers ---
@@ -453,9 +519,7 @@ const announce = async text => {
 // One short sentence when something is new or decided. "Writing" is not said:
 // it follows every message of the customer.
 const news = computed(() => {
-  if (shown.value === 'edit' && session.value.isFailed) {
-    return t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE');
-  }
+  if (shown.value === 'edit' && failureText.value) return failureText.value;
   if (staleText.value) return staleText.value;
   if (isSending.value && ['card', 'edit'].includes(shown.value)) {
     return t('COMVOR_SUGGESTION.SENDING');
@@ -465,7 +529,11 @@ const news = computed(() => {
     return [notice.value.title, noticeText.value].filter(Boolean).join(' ');
   }
   if (noteError.value) return noteError.value;
-  if (['placing', 'failed', 'reason', 'offer', 'saved'].includes(shown.value)) {
+  if (
+    ['placing', 'failed', 'unsure', 'reason', 'offer', 'saved'].includes(
+      shown.value
+    )
+  ) {
     return line.value.text;
   }
   return '';
@@ -505,8 +573,19 @@ const width = ref(null);
 // last message keeps seeing it, and so does everyone when it just arrived.
 let cardHeight = 0;
 let messageAt = 0;
+const messagePanel = () =>
+  root.value
+    ?.closest('.conversation-details-wrap')
+    ?.querySelector('.conversation-panel');
 watch([conversationId, () => lastMessage.value?.id], ([id], [previousId]) => {
-  if (id === previousId) messageAt = Date.now();
+  if (id !== previousId) return;
+  messageAt = Date.now();
+  // Chatwoot scrolls to a new message as if there were no card, so a tall card
+  // would leave it out of view.
+  requestAnimationFrame(() => {
+    const panel = messagePanel();
+    if (panel && isShown.value) panel.scrollTop = panel.scrollHeight;
+  });
 });
 useResizeObserver(root, () => {
   const { offsetWidth = 0 } = root.value || {};
@@ -515,9 +594,7 @@ useResizeObserver(root, () => {
   const height = root.value?.offsetHeight || 0;
   const grown = height - cardHeight;
   cardHeight = height;
-  const panel = root.value
-    ?.closest('.conversation-details-wrap')
-    ?.querySelector('.conversation-panel');
+  const panel = messagePanel();
   if (!panel || grown <= 0) return;
 
   const below = panel.scrollHeight - panel.clientHeight - panel.scrollTop;
@@ -902,18 +979,14 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
         </div>
         <!-- Exactly one of these rows shows, and at most one Send -->
         <div
-          v-if="shown === 'edit' && (!isEditLive || session.isFailed)"
+          v-if="shown === 'edit' && (!isEditLive || failureText)"
           class="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1.5 pe-2 ps-3"
         >
           <div class="min-w-0 flex-1 basis-48 py-1.5" dir="auto">
-            {{
-              session.isFailed
-                ? t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE')
-                : staleText
-            }}
+            {{ failureText || staleText }}
           </div>
           <Button
-            v-if="session.isFailed"
+            v-if="failureText && canTryAgain"
             type="button"
             variant="outline"
             color="slate"
@@ -923,12 +996,12 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
             @click="tryAgain"
           />
           <Button
-            v-else
+            v-else-if="!failureText || isTextChanged(edit)"
             type="button"
             variant="solid"
             color="blue"
             :label="
-              isNewComing
+              isNewComing && !failureText
                 ? t('COMVOR_SUGGESTION.NOTICE.SEE_NEW')
                 : isTextChanged(edit)
                   ? t('COMVOR_SUGGESTION.NOTICE.MOVE_TEXT')
