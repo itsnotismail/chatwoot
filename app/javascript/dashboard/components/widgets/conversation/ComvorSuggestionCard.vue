@@ -1,0 +1,993 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { useResizeObserver } from '@vueuse/core';
+import { useMapGetter, useStore } from 'dashboard/composables/store';
+import { useComvorSuggestion } from 'dashboard/composables/useComvorSuggestion';
+import {
+  isTextChanged,
+  joinTextParts,
+  noticeLook,
+  splitTokens,
+} from 'dashboard/helper/comvorSuggestionHelper';
+import {
+  getEffectiveChannelType,
+  removeSignature,
+} from 'dashboard/helper/editorHelper';
+import { REPLY_EDITOR_MODES } from 'dashboard/components/widgets/WootWriter/constants';
+import { MESSAGE_TYPE } from 'shared/constants/messages';
+import { BUS_EVENTS } from 'shared/constants/busEvents';
+import { emitter } from 'shared/helpers/mitt';
+import wootConstants from 'dashboard/constants/globals';
+import types from 'dashboard/store/mutation-types';
+
+import Button from 'dashboard/components-next/button/Button.vue';
+import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
+import Icon from 'dashboard/components-next/icon/Icon.vue';
+import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
+import ComvorSuggestionOrder from './ComvorSuggestionOrder.vue';
+
+// The AI's draft reply, above the reply box. It shows exactly what the customer
+// will get, and nothing happens until a person presses the main button.
+// Contract: docs/contracts/reply-suggestions.md in comvor-api.
+
+const store = useStore();
+const { t } = useI18n();
+
+const currentChat = useMapGetter('getSelectedChat');
+const accountId = useMapGetter('getCurrentAccountId');
+const messageSignature = useMapGetter('getMessageSignature');
+const getDraft = useMapGetter('draftMessages/get');
+const getInbox = useMapGetter('inboxes/getInbox');
+
+const conversationId = computed(() =>
+  currentChat.value.status === wootConstants.STATUS_TYPE.RESOLVED
+    ? null
+    : currentChat.value.id
+);
+// Messages of this browser that are still on their way have a text id.
+const lastMessage = computed(() =>
+  (currentChat.value.messages || []).findLast(
+    ({ id, message_type: type }) =>
+      Number.isInteger(id) && type !== MESSAGE_TYPE.ACTIVITY
+  )
+);
+
+const {
+  view,
+  session,
+  suggestion,
+  edit,
+  notice,
+  question,
+  isSending,
+  isEditLive,
+  isSettling,
+  settle,
+  isNewCard,
+  sentCount,
+  canSend,
+  send,
+  dismiss,
+  startEdit,
+  closeEdit,
+  tryAgain,
+  hideNotice,
+  pickReason,
+  openNote,
+  closeQuestion,
+  saveNote,
+} = useComvorSuggestion({
+  accountId,
+  conversationId,
+  lastMessageId: computed(() => lastMessage.value?.id),
+  updatedAt: computed(() => currentChat.value.updated_at),
+});
+
+// --- the reply box: while a person writes there, the card folds to one line ---
+
+const replyDraftKey = computed(
+  () => `draft-${currentChat.value.id}-${REPLY_EDITOR_MODES.REPLY}`
+);
+const ownText = computed(() => {
+  const draft = getDraft.value(replyDraftKey.value);
+  if (!draft || !messageSignature.value) return draft.trim();
+
+  const inbox = getInbox.value(currentChat.value.inbox_id) || {};
+  return removeSignature(
+    draft,
+    messageSignature.value,
+    getEffectiveChannelType(inbox.channel_type, inbox.medium || '')
+  ).trim();
+});
+
+// The store keeps the last mode of a reply box that is gone, so follow the
+// changes: a new reply box starts on Reply.
+const isPrivateNote = ref(false);
+const isUnfolded = ref(false);
+const stopFollowing = store.subscribe(({ type, payload }) => {
+  if (type !== `draftMessages/${types.SET_REPLY_EDITOR_MODE}`) return;
+  isPrivateNote.value = payload.mode === REPLY_EDITOR_MODES.NOTE;
+  isUnfolded.value = false;
+});
+onBeforeUnmount(stopFollowing);
+
+let movedAt = 0;
+const MOVING_TAKES = 1500;
+watch(ownText, () => {
+  if (Date.now() - movedAt > MOVING_TAKES) isUnfolded.value = false;
+});
+watch(session, () => {
+  isUnfolded.value = false;
+});
+
+const isFolded = computed(
+  () =>
+    (!!ownText.value || isPrivateNote.value) &&
+    !isUnfolded.value &&
+    !isSending.value &&
+    (view.value === 'card' || (view.value === 'edit' && isEditLive.value))
+);
+watch(isFolded, () => settle(), { flush: 'sync' });
+
+const shown = computed(() => (isFolded.value ? 'folded' : view.value));
+
+// --- what the card says ---
+
+const isExpanded = ref(false);
+const showsWhy = ref(false);
+const canExpand = ref(false);
+const hasMoreBelow = ref(false);
+const isScrollable = ref(false);
+
+const kind = computed(() => suggestion.value?.kind);
+const isOrder = computed(() => kind.value === 'order');
+const hasOrder = computed(() => !!suggestion.value?.order);
+// While a person edits, the box they type in must stay the same element, also
+// when the suggestion goes away: only the other parts leave then.
+const parts = computed(() => {
+  const isEditing = shown.value === 'edit';
+  const source = isEditing ? edit.value.parts : suggestion.value?.customer_gets;
+  return joinTextParts(source || [])
+    .map((part, key) => ({
+      ...part,
+      key,
+      isInput: isEditing && part.type === 'text' && part.locked === false,
+    }))
+    .filter(part => !isEditing || isEditLive.value || part.isInput);
+});
+// The pieces of an order that do not exist before the press are marked.
+const piecesOf = part =>
+  splitTokens(part.text, isOrder.value ? suggestion.value.order : null).map(
+    ({ text, isToken }) => ({
+      text,
+      look: [
+        'whitespace-pre-wrap',
+        isToken && 'rounded bg-n-slate-4 px-1 text-n-slate-11',
+      ],
+    })
+  );
+const pickedActions = computed(() =>
+  (suggestion.value?.actions || []).filter(action => action.picked)
+);
+const canEdit = computed(
+  () =>
+    kind.value === 'reply' &&
+    suggestion.value.editable === true &&
+    suggestion.value.can_reply === true
+);
+
+// A refusal of the order before this one. Only a "box" is drawn above a card.
+const isBoxNotice = computed(
+  () => !!notice.value && noticeLook(notice.value.code).box
+);
+
+const noticeText = computed(() => {
+  if (!notice.value) return '';
+  return notice.value.message || t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP');
+});
+
+// The suggestion being edited is gone. What was typed stays, without a Send.
+const isNewComing = computed(() => {
+  const { state, pollAfterMs } = session.value?.card || {};
+  return ['ready', 'writing', 'sending'].includes(state) || pollAfterMs > 0;
+});
+const staleText = computed(() => {
+  if (!edit.value || isEditLive.value) return '';
+  if (edit.value.isUnsure) return t('COMVOR_SUGGESTION.NOTICE.UNSURE');
+
+  const { state, isUnknown, notice: raw } = session.value.card;
+  const isAboutEdit = isUnknown || raw?.suggestion_id === edit.value.id;
+  if (state === 'notice' && isAboutEdit) {
+    if (raw.code === 'customer_wrote_again') {
+      return t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
+    }
+    return (
+      [raw.title, raw.message].filter(Boolean).join(' ') ||
+      t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP')
+    );
+  }
+  const isAnswered =
+    lastMessage.value &&
+    lastMessage.value.message_type !== MESSAGE_TYPE.INCOMING;
+  return !isNewComing.value && isAnswered
+    ? t('COMVOR_SUGGESTION.NOTICE.ALREADY_ANSWERED')
+    : t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
+});
+
+// Where the focus goes after a press. Safari does not focus a button that is
+// clicked, so the press itself says it, not the button that had the focus.
+let focusNext = '';
+const press = (action, target) => {
+  if (isSettling.value) return;
+  focusNext = target;
+  action();
+  // Used by the change of view, if the press made one.
+  nextTick(() => {
+    focusNext = '';
+  });
+};
+
+const unfold = () => {
+  if (isSettling.value) return;
+  isUnfolded.value = true;
+};
+
+// The states that are one line of text, with their buttons.
+const line = computed(() => {
+  switch (shown.value) {
+    case 'writing':
+      return { text: t('COMVOR_SUGGESTION.WRITING'), isBusy: true };
+    case 'placing':
+      return { text: t('COMVOR_SUGGESTION.PLACING'), isBusy: true };
+    case 'folded':
+      return {
+        text: t('COMVOR_SUGGESTION.HIDDEN'),
+        buttons: [{ label: t('COMVOR_SUGGESTION.SHOW'), run: unfold }],
+      };
+    case 'failed':
+      return {
+        text: t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE'),
+        buttons: [
+          { label: t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN'), run: tryAgain },
+        ],
+      };
+    case 'notice':
+      if (isBoxNotice.value) return null;
+      return {
+        title: notice.value.title,
+        text: noticeText.value,
+        buttons: noticeLook(notice.value.code).dismiss
+          ? [
+              {
+                label: t('COMVOR_SUGGESTION.DISMISS'),
+                variant: 'ghost',
+                run: hideNotice,
+              },
+            ]
+          : [],
+      };
+    case 'reason':
+      return {
+        text: question.value.isSent
+          ? t('COMVOR_SUGGESTION.REASON.SENT')
+          : t('COMVOR_SUGGESTION.REASON.DISMISSED'),
+      };
+    case 'offer':
+      return {
+        text: t('COMVOR_SUGGESTION.NOTE.OFFER'),
+        buttons: [
+          {
+            label: t('COMVOR_SUGGESTION.NOTE.NO_THANKS'),
+            variant: 'ghost',
+            run: closeQuestion,
+          },
+          {
+            label: t('COMVOR_SUGGESTION.NOTE.REVIEW'),
+            variant: 'solid',
+            run: () => press(openNote, 'form'),
+          },
+        ],
+      };
+    case 'saved':
+      return { text: t('COMVOR_SUGGESTION.NOTE.SAVED') };
+    default:
+      return null;
+  }
+});
+
+const reasons = computed(() => [
+  { value: 'wrong_fact', label: t('COMVOR_SUGGESTION.REASON.WRONG_FACT') },
+  { value: 'wrong_action', label: t('COMVOR_SUGGESTION.REASON.WRONG_ACTION') },
+  { value: 'missing_info', label: t('COMVOR_SUGGESTION.REASON.MISSING_INFO') },
+  { value: 'tone', label: t('COMVOR_SUGGESTION.REASON.TONE') },
+  { value: 'other', label: t('COMVOR_SUGGESTION.REASON.OTHER') },
+]);
+
+const noteError = computed(
+  () =>
+    ({
+      TOO_LONG: t('COMVOR_SUGGESTION.NOTE.TOO_LONG'),
+      NOT_ALLOWED: t('COMVOR_SUGGESTION.NOTE.NOT_ALLOWED'),
+      NOT_SAVED: t('COMVOR_SUGGESTION.NOTE.NOT_SAVED'),
+    })[question.value?.error] || ''
+);
+const canSaveNote = computed(
+  () =>
+    !!question.value?.note?.title.trim() &&
+    !!question.value.note.content.trim() &&
+    !question.value.isSaving
+);
+
+// An order may take more room: the whole message should show before the press.
+const heightClass = computed(() => {
+  if (line.value) return '';
+  return hasOrder.value && shown.value === 'card'
+    ? 'max-h-[64dvh]'
+    : 'max-h-[48dvh]';
+});
+
+const isShown = computed(() => shown.value !== 'none');
+
+// --- typed text moves to the normal reply box ---
+
+const putInReplyBox = text => {
+  const before = getDraft.value(replyDraftKey.value);
+  const joined = ownText.value ? `\n\n${text}` : text;
+  movedAt = Date.now();
+  isUnfolded.value = true;
+
+  // On Private note, the Reply side is only its draft.
+  if (isPrivateNote.value) {
+    store.dispatch('draftMessages/set', {
+      key: replyDraftKey.value,
+      message: `${before}${joined}`,
+    });
+    return;
+  }
+  emitter.emit(BUS_EVENTS.INSERT_INTO_NORMAL_EDITOR, joined);
+};
+
+const leaveEdit = () => {
+  if (isSettling.value) return;
+  const theirs = session.value;
+  const left = theirs.edit;
+  const key = replyDraftKey.value;
+  const before = getDraft.value(key);
+  theirs.edit = null;
+  if (!isTextChanged(left) || !left.text.trim()) return;
+
+  putInReplyBox(left.text.trim());
+  // The reply box saves its text within half a second. If it did not take the
+  // text (it is recording audio, say), the text comes back here.
+  setTimeout(() => {
+    if (getDraft.value(key) === before && !theirs.edit) theirs.edit = left;
+  }, MOVING_TAKES);
+};
+
+// --- focus, keyboard, screen readers ---
+
+const root = ref(null);
+const body = ref(null);
+const editButton = ref(null);
+
+const textInput = () => root.value?.querySelector('textarea');
+
+watch(
+  [() => edit.value?.text, () => question.value?.note?.content, shown],
+  async () => {
+    await nextTick();
+    const input = textInput();
+    if (!input) return;
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight + 2}px`;
+  }
+);
+
+// Enter that started on a button stays that one press: held down, it would
+// press again, or type into the box that opened. It also stays inside the
+// card, because the reply box listens for Enter on the whole page.
+let isEnterFromButton = false;
+const onEnter = event => {
+  event.stopPropagation();
+  if (!event.repeat) {
+    isEnterFromButton = event.target.tagName === 'BUTTON';
+  } else if (isEnterFromButton) {
+    event.preventDefault();
+  }
+};
+
+const FOCUS_ON = {
+  input: () => {
+    const input = textInput();
+    input?.focus();
+    input?.setSelectionRange(input.value.length, input.value.length);
+  },
+  edit: () => editButton.value?.$el.focus(),
+  form: () => root.value.querySelector('input')?.focus(),
+};
+
+// Otherwise the focus moves only when it was in the card, so a card that
+// arrives never takes it from the reply box.
+watch(
+  [shown, () => suggestion.value?.id],
+  async ([name, id], [, previousId]) => {
+    if (id !== previousId || name === 'none') {
+      isExpanded.value = false;
+      showsWhy.value = false;
+    }
+    const target = focusNext;
+    focusNext = '';
+    const hadFocus = root.value?.contains(document.activeElement);
+    await nextTick();
+    if (!root.value) return;
+    if (target) {
+      FOCUS_ON[target]();
+    } else if (hadFocus && !root.value.contains(document.activeElement)) {
+      root.value.focus({ preventScroll: true });
+    }
+  }
+);
+
+const announcement = ref('');
+const announce = async text => {
+  announcement.value = '';
+  await nextTick();
+  announcement.value = text;
+};
+
+// One short sentence when something is new or decided. "Writing" is not said:
+// it follows every message of the customer.
+const news = computed(() => {
+  if (shown.value === 'edit' && session.value.isFailed) {
+    return t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE');
+  }
+  if (staleText.value) return staleText.value;
+  if (isSending.value && ['card', 'edit'].includes(shown.value)) {
+    return t('COMVOR_SUGGESTION.SENDING');
+  }
+  if (shown.value === 'card') return t('COMVOR_SUGGESTION.READY');
+  if (shown.value === 'notice') {
+    return [notice.value.title, noticeText.value].filter(Boolean).join(' ');
+  }
+  if (noteError.value) return noteError.value;
+  if (['placing', 'failed', 'reason', 'offer', 'saved'].includes(shown.value)) {
+    return line.value.text;
+  }
+  return '';
+});
+watch(
+  [news, () => shown.value === 'card' && suggestion.value?.id],
+  ([text]) => {
+    if (text) announce(text);
+  },
+  { immediate: true }
+);
+watch(sentCount, () => {
+  if (!news.value) announce(t('COMVOR_SUGGESTION.SENT'));
+});
+
+const measure = () => {
+  const element = body.value;
+  if (!element) return;
+  const below = element.scrollHeight - element.clientHeight - element.scrollTop;
+  hasMoreBelow.value = below > 4;
+  isScrollable.value = element.scrollHeight > element.clientHeight + 1;
+  if (!isExpanded.value) {
+    canExpand.value = [...element.querySelectorAll('[data-clamp]')].some(
+      text => text.scrollHeight > text.clientHeight + 2
+    );
+  }
+};
+useResizeObserver(body, measure);
+watch([shown, suggestion, edit, isExpanded], () => nextTick(measure));
+
+// The pane is narrow on a phone, and beside an open side panel. This is measured
+// here because a CSS container query on this element leaves the card at its old
+// height in Chrome when a line is added.
+const width = ref(null);
+
+// The card takes its room from the message list. Someone who was reading the
+// last message keeps seeing it, and so does everyone when it just arrived.
+let cardHeight = 0;
+let messageAt = 0;
+watch([conversationId, () => lastMessage.value?.id], ([id], [previousId]) => {
+  if (id === previousId) messageAt = Date.now();
+});
+useResizeObserver(root, () => {
+  const { offsetWidth = 0 } = root.value || {};
+  width.value =
+    (offsetWidth >= 576 && 'columns') || (offsetWidth >= 496 && 'yes') || null;
+  const height = root.value?.offsetHeight || 0;
+  const grown = height - cardHeight;
+  cardHeight = height;
+  const panel = root.value
+    ?.closest('.conversation-details-wrap')
+    ?.querySelector('.conversation-panel');
+  if (!panel || grown <= 0) return;
+
+  const below = panel.scrollHeight - panel.clientHeight - panel.scrollTop;
+  // Chatwoot's own scroll for a new message stops a little above the end.
+  if (below <= grown + 48 || Date.now() - messageAt < 1000)
+    panel.scrollTop = panel.scrollHeight;
+});
+
+const FOCUS =
+  'focus-visible:!outline-2 focus-visible:!outline-n-brand focus-visible:outline-offset-2';
+const PRESS = `!h-11 !font-semibold aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:!brightness-100 aria-disabled:!scale-100 ${FOCUS}`;
+const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide]/suggestion:min-w-24`;
+</script>
+
+<template>
+  <div
+    ref="root"
+    tabindex="-1"
+    :role="isShown ? 'region' : null"
+    :aria-label="isShown ? t('COMVOR_SUGGESTION.TITLE') : null"
+    :data-wide="width"
+    class="group/suggestion relative flex min-h-0 flex-col !outline-none"
+    @keydown.enter="onEnter"
+  >
+    <div class="sr-only" aria-live="polite" data-testid="suggestion-news">
+      {{ announcement }}
+    </div>
+
+    <div
+      v-if="isShown"
+      class="mx-2 mb-2 flex min-h-0 flex-col rounded-xl border border-solid border-n-iris-6 bg-n-iris-2 text-sm leading-normal text-n-slate-12"
+      :class="heightClass"
+      :data-view="shown"
+      :data-comvor-suggestion="
+        hasOrder && shown === 'card' ? 'order' : 'message'
+      "
+    >
+      <!-- One line: a state, with its buttons -->
+      <template v-if="line">
+        <div
+          class="flex min-h-14 flex-wrap items-center gap-x-2.5 gap-y-1 py-1.5 pe-2 ps-3"
+        >
+          <Spinner
+            v-if="line.isBusy"
+            :size="16"
+            class="shrink-0 text-n-brand"
+            aria-hidden="true"
+          />
+          <Icon
+            v-else
+            icon="i-ph-sparkle-fill"
+            class="size-4 shrink-0 text-n-iris-9"
+            aria-hidden="true"
+          />
+          <div class="min-w-0 flex-1 basis-48 py-1.5" dir="auto">
+            <strong v-if="line.title" class="font-semibold">
+              {{ line.title }}
+            </strong>
+            {{ line.text }}
+          </div>
+          <div v-if="line.buttons?.length" class="ms-auto flex gap-1">
+            <Button
+              v-for="button in line.buttons"
+              :key="button.label"
+              type="button"
+              :variant="button.variant || 'outline'"
+              :color="button.variant === 'solid' ? 'blue' : 'slate'"
+              :label="button.label"
+              :class="[PRESS, button.variant !== 'solid' && '!text-n-slate-12']"
+              class="!px-3"
+              @click="button.run()"
+            />
+          </div>
+        </div>
+        <div
+          v-if="shown === 'reason'"
+          class="flex flex-wrap gap-2 px-3 pb-3"
+          role="group"
+          :aria-label="line.text"
+        >
+          <Button
+            v-for="reason in reasons"
+            :key="reason.value"
+            type="button"
+            :variant="question.reason === reason.value ? 'faded' : 'outline'"
+            :color="question.reason === reason.value ? 'blue' : 'slate'"
+            :label="reason.label"
+            :aria-pressed="question.reason === reason.value"
+            :aria-disabled="!!question.reason"
+            :class="[
+              PRESS,
+              question.reason === reason.value
+                ? '!opacity-100'
+                : '!text-n-slate-12',
+            ]"
+            class="!rounded-full !font-medium"
+            @click="pickReason(reason.value)"
+          />
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="flex h-10 shrink-0 items-center gap-2 ps-3">
+          <Icon
+            icon="i-ph-sparkle-fill"
+            class="size-4 shrink-0 text-n-iris-9"
+            aria-hidden="true"
+          />
+          <span class="flex-1 text-xs font-semibold text-n-iris-11">
+            {{
+              shown === 'form'
+                ? t('COMVOR_SUGGESTION.NOTE.HEADING')
+                : t('COMVOR_SUGGESTION.TITLE')
+            }}
+          </span>
+          <Button
+            v-if="shown === 'card' && suggestion.based_on"
+            type="button"
+            variant="ghost"
+            color="slate"
+            icon="i-lucide-info"
+            :title="t('COMVOR_SUGGESTION.WHY')"
+            :aria-label="t('COMVOR_SUGGESTION.WHY')"
+            :aria-expanded="showsWhy"
+            class="!size-11 !text-n-slate-11 aria-expanded:!text-n-iris-11"
+            :class="FOCUS"
+            @click="showsWhy = !showsWhy"
+          />
+        </div>
+
+        <!-- In a very low window the text stays in view: nobody should press
+             Send for something they cannot see -->
+        <div
+          class="relative flex min-h-0 [@media(max-height:560px)]:min-h-20 flex-col"
+        >
+          <div
+            ref="body"
+            class="flex min-h-0 flex-col gap-1.5 overflow-y-auto [&>*]:shrink-0 px-3 pb-1 -outline-offset-2 focus-visible:outline-n-brand"
+            :tabindex="isScrollable ? 0 : null"
+            :role="isScrollable ? 'group' : null"
+            :aria-label="isScrollable ? t('COMVOR_SUGGESTION.SCROLLS') : null"
+            @scroll.passive="measure"
+          >
+            <!-- The note a person saves from their own answer -->
+            <template v-if="shown === 'form'">
+              <div class="text-xs text-n-slate-11">
+                {{ t('COMVOR_SUGGESTION.NOTE.HINT') }}
+              </div>
+              <label class="!text-xs !font-semibold !leading-normal">
+                {{ t('COMVOR_SUGGESTION.NOTE.TITLE') }}
+                <input
+                  v-model="question.note.title"
+                  type="text"
+                  dir="auto"
+                  class="!mb-0 mt-1 !h-11 !bg-n-solid-1 !text-base"
+                  :readonly="question.isSaving"
+                />
+              </label>
+              <label class="!text-xs !font-semibold !leading-normal">
+                {{ t('COMVOR_SUGGESTION.NOTE.ANSWER') }}
+                <textarea
+                  v-model="question.note.content"
+                  dir="auto"
+                  rows="2"
+                  class="!mb-0 mt-1 max-h-40 min-h-16 resize-none !bg-n-solid-1 !text-base"
+                  :readonly="question.isSaving"
+                />
+              </label>
+            </template>
+
+            <template v-else>
+              <div
+                v-if="shown === 'card' && showsWhy"
+                dir="auto"
+                class="text-xs text-n-slate-11 [overflow-wrap:anywhere]"
+              >
+                {{
+                  t('COMVOR_SUGGESTION.BASED_ON', {
+                    sources: suggestion.based_on,
+                  })
+                }}
+              </div>
+              <div
+                v-if="isBoxNotice && shown !== 'edit'"
+                dir="auto"
+                class="rounded-lg bg-n-amber-3 px-2.5 py-2 text-n-amber-12 [overflow-wrap:anywhere]"
+                data-testid="suggestion-warning"
+              >
+                <strong v-if="notice.title" class="font-semibold">
+                  {{ notice.title }}
+                </strong>
+                {{ noticeText }}
+              </div>
+
+              <template v-if="shown === 'card' || shown === 'edit'">
+                <div v-if="isOrder">
+                  {{ t('COMVOR_SUGGESTION.ORDER.SAID_YES') }}
+                </div>
+                <div
+                  class="grid grid-cols-1 gap-2"
+                  :class="{
+                    'group-data-[wide=columns]/suggestion:grid-cols-2 group-data-[wide=columns]/suggestion:gap-4':
+                      isOrder,
+                  }"
+                >
+                  <ComvorSuggestionOrder
+                    v-if="isOrder"
+                    :key="suggestion.id"
+                    :order="suggestion.order"
+                  />
+                  <div class="grid min-w-0 auto-rows-max grid-cols-1 gap-2">
+                    <div v-if="isOrder" class="-mb-2 text-xs text-n-slate-11">
+                      {{ t('COMVOR_SUGGESTION.ORDER.THEN_GETS') }}
+                    </div>
+                    <template v-for="part in parts" :key="part.key">
+                      <ComvorSuggestionOrder
+                        v-if="part.order_box"
+                        :order="suggestion.order"
+                      />
+                      <textarea
+                        v-else-if="part.isInput"
+                        v-model="edit.text"
+                        dir="auto"
+                        rows="2"
+                        :readonly="isSending"
+                        :aria-label="t('COMVOR_SUGGESTION.YOUR_REPLY')"
+                        class="!mb-0 mt-0.5 max-h-40 min-h-16 resize-none !bg-n-solid-1 !text-base"
+                        data-testid="suggestion-input"
+                      />
+                      <div
+                        v-else-if="part.type === 'text'"
+                        dir="auto"
+                        class="[overflow-wrap:anywhere]"
+                        :class="{
+                          'line-clamp-3 group-data-[wide]/suggestion:line-clamp-6':
+                            !hasOrder && !isExpanded,
+                        }"
+                        :data-clamp="hasOrder ? null : ''"
+                        data-testid="suggestion-text"
+                      >
+                        <template
+                          v-for="(piece, at) in piecesOf(part)"
+                          :key="at"
+                        >
+                          <span :class="piece.look">{{ piece.text }}</span>
+                        </template>
+                      </div>
+                      <div
+                        v-else-if="part.type === 'photo'"
+                        class="grid grid-cols-1 gap-1"
+                      >
+                        <div
+                          class="flex items-center gap-2.5 text-xs text-n-slate-11"
+                        >
+                          <img
+                            :src="part.url"
+                            :alt="part.label || ''"
+                            class="h-11 w-16 shrink-0 rounded-md bg-n-slate-4 object-cover text-[0]"
+                          />
+                          <span dir="auto" class="min-w-0">
+                            {{
+                              t('COMVOR_SUGGESTION.PHOTO', {
+                                name: part.label || '',
+                              })
+                            }}
+                          </span>
+                        </div>
+                        <div
+                          v-if="part.caption"
+                          dir="auto"
+                          class="[overflow-wrap:anywhere]"
+                        >
+                          <span class="whitespace-pre-wrap">{{
+                            part.caption
+                          }}</span>
+                        </div>
+                      </div>
+                      <div
+                        v-else
+                        class="flex flex-wrap items-center gap-1.5 text-xs text-n-slate-11"
+                      >
+                        {{ t('COMVOR_SUGGESTION.CAN_TAP') }}
+                        <span
+                          v-for="(option, at) in part.options"
+                          :key="at"
+                          dir="auto"
+                          class="rounded-md border border-dashed border-n-iris-8 px-2 py-0.5 text-n-slate-12"
+                        >
+                          {{ option }}
+                        </span>
+                      </div>
+                    </template>
+                    <Button
+                      v-if="shown === 'card' && !hasOrder && canExpand"
+                      type="button"
+                      variant="link"
+                      color="blue"
+                      :label="
+                        isExpanded
+                          ? t('COMVOR_SUGGESTION.SHOW_LESS')
+                          : t('COMVOR_SUGGESTION.SHOW_ALL')
+                      "
+                      :aria-expanded="isExpanded"
+                      class="relative -mt-1 mb-1 justify-self-start !font-semibold after:absolute after:-inset-x-1 after:-inset-y-3 after:content-['']"
+                      :class="FOCUS"
+                      @click="isExpanded = !isExpanded"
+                    />
+                  </div>
+                </div>
+
+                <template v-if="shown === 'card'">
+                  <div
+                    v-for="action in pickedActions"
+                    :key="action.kind"
+                    class="font-semibold"
+                    data-testid="suggestion-action"
+                  >
+                    {{ action.line }}
+                  </div>
+                </template>
+                <template v-else-if="isEditLive">
+                  <label
+                    v-for="action in edit.actions"
+                    :key="action.kind"
+                    class="flex min-h-11 cursor-pointer items-start gap-2.5 py-2.5 !leading-normal"
+                  >
+                    <Checkbox
+                      v-model="action.picked"
+                      :disabled="isSending"
+                      class="mt-0.5 shrink-0 [&>input:not(:checked)]:!bg-transparent"
+                    />
+                    <span class="min-w-0">
+                      {{ action.edit_label }}
+                      <span
+                        v-if="action.picked && action.sentence"
+                        dir="auto"
+                        class="block text-xs font-normal text-n-slate-11 [overflow-wrap:anywhere]"
+                      >
+                        {{
+                          t('COMVOR_SUGGESTION.ADDS', {
+                            sentence: action.sentence,
+                          })
+                        }}
+                      </span>
+                    </span>
+                  </label>
+                </template>
+              </template>
+            </template>
+          </div>
+          <div
+            v-if="hasMoreBelow"
+            class="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-n-iris-6 to-transparent"
+          />
+        </div>
+
+        <div
+          v-if="shown === 'form' && noteError"
+          class="shrink-0 px-3 pt-1.5 text-n-ruby-11"
+        >
+          {{ noteError }}
+        </div>
+        <!-- Exactly one of these rows shows, and at most one Send -->
+        <div
+          v-if="shown === 'edit' && (!isEditLive || session.isFailed)"
+          class="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1.5 pe-2 ps-3"
+        >
+          <div class="min-w-0 flex-1 basis-48 py-1.5" dir="auto">
+            {{
+              session.isFailed
+                ? t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE')
+                : staleText
+            }}
+          </div>
+          <Button
+            v-if="session.isFailed"
+            type="button"
+            variant="outline"
+            color="slate"
+            :label="t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN')"
+            :class="PRESS"
+            class="ms-auto !text-n-slate-12"
+            @click="tryAgain"
+          />
+          <Button
+            v-else
+            type="button"
+            variant="solid"
+            color="blue"
+            :label="
+              isNewComing
+                ? t('COMVOR_SUGGESTION.NOTICE.SEE_NEW')
+                : isTextChanged(edit)
+                  ? t('COMVOR_SUGGESTION.NOTICE.MOVE_TEXT')
+                  : t('COMVOR_SUGGESTION.DISMISS')
+            "
+            :class="PRESS"
+            class="ms-auto"
+            @click="leaveEdit"
+          />
+        </div>
+        <div
+          v-else
+          class="flex shrink-0 flex-wrap justify-end gap-2 px-2.5 pb-2.5 pt-2"
+        >
+          <template v-if="shown === 'form'">
+            <Button
+              type="button"
+              variant="ghost"
+              color="slate"
+              :label="t('COMVOR_SUGGESTION.CANCEL')"
+              :class="PRESS"
+              @click="closeQuestion"
+            />
+            <Button
+              type="button"
+              variant="solid"
+              color="blue"
+              :label="t('COMVOR_SUGGESTION.NOTE.SAVE')"
+              :aria-disabled="!canSaveNote"
+              :class="MAIN"
+              @click="saveNote"
+            />
+          </template>
+          <Button
+            v-else-if="shown === 'notice'"
+            type="button"
+            variant="ghost"
+            color="slate"
+            :label="t('COMVOR_SUGGESTION.DISMISS')"
+            :class="PRESS"
+            @click="hideNotice"
+          />
+          <template v-else>
+            <Button
+              v-if="shown === 'edit'"
+              type="button"
+              variant="ghost"
+              color="slate"
+              :label="t('COMVOR_SUGGESTION.CANCEL')"
+              :aria-disabled="isSending"
+              :class="PRESS"
+              @click="press(closeEdit, 'edit')"
+            />
+            <Button
+              v-else
+              type="button"
+              variant="ghost"
+              color="slate"
+              :label="t('COMVOR_SUGGESTION.DISMISS')"
+              :aria-disabled="isSending || isNewCard || !!session.busy"
+              :class="PRESS"
+              @click="dismiss"
+            />
+            <Button
+              v-if="shown === 'card' && canEdit"
+              ref="editButton"
+              type="button"
+              variant="outline"
+              color="slate"
+              :label="t('COMVOR_SUGGESTION.EDIT')"
+              :aria-disabled="isSending || !!session.busy"
+              :class="PRESS"
+              class="!text-n-slate-12"
+              @click="press(startEdit, 'input')"
+            />
+            <Button
+              v-if="suggestion.can_reply"
+              type="button"
+              variant="solid"
+              color="blue"
+              :label="
+                isSending
+                  ? t('COMVOR_SUGGESTION.SENDING')
+                  : suggestion.main_button
+              "
+              :aria-disabled="!canSend || isNewCard"
+              :class="MAIN"
+              data-testid="suggestion-send"
+              @click="send"
+            />
+          </template>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>

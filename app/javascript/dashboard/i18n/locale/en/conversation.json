@@ -448,5 +448,68 @@
   },
   "GALLERY_VIEW": {
     "ERROR_DOWNLOADING": "Unable to download attachment. Please try again"
+  },
+  "COMVOR_SUGGESTION": {
+    "TITLE": "Comvor suggestion",
+    "READY": "New Comvor suggestion.",
+    "SCROLLS": "Suggestion, scrolls",
+    "WRITING": "Comvor is writing a reply…",
+    "SENDING": "Sending…",
+    "PLACING": "Placing the order…",
+    "SENT": "Sent.",
+    "DISMISS": "Dismiss",
+    "EDIT": "Edit",
+    "CANCEL": "Cancel",
+    "YOUR_REPLY": "Reply to the customer",
+    "ADDS": "Adds: {sentence}",
+    "WHY": "Why this?",
+    "BASED_ON": "Based on: {sources}",
+    "PHOTO": "Photo: {name}",
+    "CAN_TAP": "Customer can tap:",
+    "SHOW_ALL": "Show all",
+    "SHOW_LESS": "Show less",
+    "HIDDEN": "Suggestion hidden",
+    "SHOW": "Show",
+    "ORDER": {
+      "SAID_YES": "The customer said yes.",
+      "THEN_GETS": "Then the customer gets:",
+      "LINE": "{name} × {quantity}",
+      "MORE_ITEMS": "+{count} more item | +{count} more items",
+      "PAY": "Pay: {method}",
+      "TOTAL": "Total {amount}"
+    },
+    "NOTICE": {
+      "UNREACHABLE": "Couldn't reach Comvor. Your reply box still works.",
+      "TRY_AGAIN": "Try again",
+      "UPDATE_APP": "This suggestion needs a newer version. Update the app, or refresh the page.",
+      "WROTE_AGAIN": "The customer wrote again.",
+      "ALREADY_ANSWERED": "A colleague already answered this.",
+      "UNSURE": "We can't tell if this was sent. Check the chat first.",
+      "SEE_NEW": "See new suggestion",
+      "MOVE_TEXT": "Move to reply box"
+    },
+    "REASON": {
+      "SENT": "Sent. What was wrong? (optional)",
+      "DISMISSED": "Dismissed. What was wrong? (optional)",
+      "WRONG_FACT": "Wrong fact",
+      "WRONG_ACTION": "Wrong action",
+      "MISSING_INFO": "Missing info",
+      "TONE": "Tone",
+      "OTHER": "Other"
+    },
+    "NOTE": {
+      "OFFER": "Save this answer for next time?",
+      "NO_THANKS": "No thanks",
+      "REVIEW": "Review and save",
+      "HEADING": "Save as a note",
+      "HINT": "Comvor will use this note for every customer.",
+      "TITLE": "Title",
+      "ANSWER": "Answer",
+      "SAVE": "Save note",
+      "SAVED": "Note saved.",
+      "TOO_LONG": "This note doesn't fit. Shorten it, or remove an old note in the portal.",
+      "NOT_ALLOWED": "Only an administrator can save notes.",
+      "NOT_SAVED": "The note was not saved. Try again."
+    }
   }
 }
