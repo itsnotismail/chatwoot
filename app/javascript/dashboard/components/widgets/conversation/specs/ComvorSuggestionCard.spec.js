@@ -3474,6 +3474,26 @@ describe('the emoji menu of the reply box', () => {
     expect(view()).toBe('folded');
   });
 
+  it('needs one press on Show, which closes the menu too', async () => {
+    await writeOwn('We open at 9');
+    await show('ready_reply');
+    const menu = await openMenu();
+    await settled();
+    await click('Show');
+    await closeMenu(menu);
+    expect(view()).toBe('card');
+    await openMenu();
+    expect(view()).toBe('folded');
+  });
+
+  it('is not looked for any more when the card is gone', async () => {
+    const stop = vi.spyOn(MutationObserver.prototype, 'disconnect');
+    await show('ready_reply');
+    expect(stop).not.toHaveBeenCalled();
+    wrapper.unmount();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves a card alone that is on its way', async () => {
     await show('sending');
     await openMenu();
@@ -3562,6 +3582,37 @@ describe('in a very low window', () => {
     expect(isTall()).toBe(scrolls);
   });
 
+  it.each([
+    [384, false],
+    [385, true],
+  ])(
+    '%s px in a view of 400 px, of which the message list keeps 16: %s',
+    async (height, scrolls) => {
+      bottom = height;
+      await showIn(400, 'ready_reply');
+      expect(isTall()).toBe(scrolls);
+    }
+  );
+
+  it('goes on when the scrolling squeezes the banner, or it would flicker', async () => {
+    bottom = 385;
+    const pane = await showIn(400, 'notice_no_answer');
+    const change = async height => {
+      pane.querySelector('.reply-box').getBoundingClientRect.mockReturnValue({
+        bottom: height,
+      });
+      pane.querySelector('.reply-box').append(document.createElement('p'));
+      await flushPromises();
+    };
+    expect(isTall()).toBe(true);
+    await change(377);
+    expect(isTall()).toBe(true);
+    await change(368);
+    expect(isTall()).toBe(false);
+    await change(377);
+    expect(isTall()).toBe(false);
+  });
+
   it('does so when the banner above the reply box takes the room', async () => {
     const pane = await showIn(500, 'notice_no_answer');
     room = 300;
@@ -3601,6 +3652,62 @@ describe('in a very low window', () => {
     expect(view()).toBe('folded');
     pane.querySelector('.emoji-dialog').remove();
     await flushPromises();
+    expect(view()).toBe('notice');
+  });
+
+  const closeMenuIn = async pane => {
+    pane.querySelector('.emoji-dialog').remove();
+    await flushPromises();
+  };
+
+  it('folds an edit that cannot be sent for it, and the text is there after', async () => {
+    const pane = await showIn(300, 'ready_reply');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    reading('writing');
+    newMessage(chatId);
+    await settled();
+    expect(card().text()).toContain('The customer wrote again.');
+    await menuIn(pane);
+    expect(view()).toBe('folded');
+    await closeMenuIn(pane);
+    expect(view()).toBe('edit');
+    expect(input().element.value).toBe('My own words');
+  });
+
+  it('folds the note form for it, and the note is there after', async () => {
+    comvorSuggestions.press.mockImplementation(async (chat, id, action) =>
+      action === 'reason'
+        ? answer('reason_note_draft')
+        : { data: { state: 'sending' } }
+    );
+    const pane = await showIn(300, 'ready_reply');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    reading('none');
+    await click('Send');
+    await pass(3000);
+    await click('Wrong fact');
+    await settled();
+    await click('Review and save');
+    await settled();
+    expect(view()).toBe('form');
+    const title = wrapper.find('input[type=text]');
+    await title.setValue('Opening hours');
+    await menuIn(pane);
+    expect(view()).toBe('folded');
+    await closeMenuIn(pane);
+    expect(view()).toBe('form');
+    expect(wrapper.find('input[type=text]').element.value).toBe(
+      'Opening hours'
+    );
+  });
+
+  it('leaves a refusal that is one line alone', async () => {
+    const pane = await showIn(300, 'notice_no_answer');
+    await menuIn(pane);
     expect(view()).toBe('notice');
   });
 

@@ -174,8 +174,12 @@ const isBoxNotice = computed(
 );
 
 const isEmojiMenuOpen = ref(false);
-watch([session, isReplying, isEmojiMenuOpen], () => {
+watch([session, isReplying], () => {
   isUnfolded.value = false;
+});
+// Not when it closes: a press on Show closes it too.
+watch(isEmojiMenuOpen, isOpen => {
+  if (isOpen) isUnfolded.value = false;
 });
 
 // The height where the classes in MessagesView and below begin.
@@ -704,8 +708,11 @@ const fit = () => {
     replyBox.getBoundingClientRect().bottom -
     root.value.getBoundingClientRect().top;
   // What does not scroll may be as high as the class in MessagesView lets it:
-  // max(100% - 4rem, 25rem).
+  // max(100% - 4rem, 25rem). The message list always keeps 1rem.
   const room = Math.max(pane.clientHeight - 64, 400);
+  // Scrolling squeezes the banner a little. It ends only when there is room to
+  // spare, or it would come and go while the window is resized.
+  const spare = isTall.value ? 16 : 0;
   // The AI menu is higher than one line. Over a taller card it is not cut off.
   const isMenuCut =
     isEmojiMenuOpen.value ||
@@ -713,7 +720,7 @@ const fit = () => {
   isTall.value =
     isLowWindow.value &&
     !isMenuCut &&
-    height > Math.min(pane.clientHeight, room);
+    height + spare > Math.min(pane.clientHeight - 16, room);
 };
 useResizeObserver(
   () => [root.value, wrapper()?.lastElementChild, wrapper()?.parentElement],
