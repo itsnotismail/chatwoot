@@ -62,7 +62,7 @@ const foldedAmount = computed(() =>
       <button
         type="button"
         dir="auto"
-        class="relative !p-0 font-semibold !text-start text-[length:inherit] leading-[inherit] text-n-iris-11 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-n-brand after:absolute after:-inset-x-1 after:-inset-y-3 after:content-['']"
+        class="relative !p-0 font-semibold !text-start text-[length:inherit] leading-[inherit] text-n-iris-11 [@media(hover:hover)]:hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-n-brand after:absolute after:-inset-x-1 after:-inset-y-3 after:content-['']"
         data-testid="suggestion-more-items"
         @click="showsAll = true"
       >

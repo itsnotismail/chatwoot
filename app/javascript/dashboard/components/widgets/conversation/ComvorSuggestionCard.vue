@@ -429,6 +429,20 @@ watch(
   }
 );
 
+// "Shorten it" is about the answer, which a small screen may have scrolled away.
+const saveNoteOrFix = async () => {
+  const asked = question.value;
+  await saveNote();
+  if (asked.error !== 'TOO_LONG' || question.value !== asked) return;
+  await nextTick();
+  if (!body.value) return;
+  const { activeElement } = document;
+  const isElsewhere =
+    activeElement !== document.body && !root.value.contains(activeElement);
+  if (!isElsewhere) FOCUS_ON.input();
+  body.value.scrollTop = body.value.scrollHeight;
+};
+
 const announcement = ref('');
 const announce = async text => {
   announcement.value = '';
@@ -515,7 +529,17 @@ useResizeObserver(root, () => {
 const FOCUS =
   'focus-visible:!outline-2 focus-visible:!outline-n-brand focus-visible:outline-offset-2';
 const PRESS = `!h-11 !font-semibold aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:!brightness-100 aria-disabled:!scale-100 ${FOCUS}`;
-const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide]/suggestion:min-w-24`;
+// A touch screen keeps the hover colour on the spot that was tapped last, also
+// when another button takes that place: it would look picked. Button draws the
+// colour, so it is taken back here for screens that cannot hover.
+const NO_HOVER = {
+  solid: '[@media(hover:none)]:[&:hover:not(:focus-visible)]:!brightness-100',
+  outline: '[@media(hover:none)]:[&:hover:not(:focus-visible)]:!bg-transparent',
+  ghost: '[@media(hover:none)]:[&:hover:not(:focus-visible)]:!bg-transparent',
+  faded: '[@media(hover:none)]:[&:hover:not(:focus-visible)]:!bg-n-brand/10',
+  link: '[@media(hover:none)]:[&:hover:not(:focus-visible)]:!no-underline',
+};
+const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-0 group-data-[wide]/suggestion:min-w-24`;
 </script>
 
 <template>
@@ -572,7 +596,11 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
               :variant="button.variant || 'outline'"
               :color="button.variant === 'solid' ? 'blue' : 'slate'"
               :label="button.label"
-              :class="[PRESS, button.variant !== 'solid' && '!text-n-slate-12']"
+              :class="[
+                PRESS,
+                NO_HOVER[button.variant || 'outline'],
+                button.variant !== 'solid' && '!text-n-slate-12',
+              ]"
               class="!px-3"
               @click="button.run()"
             />
@@ -596,8 +624,8 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
             :class="[
               PRESS,
               question.reason === reason.value
-                ? '!opacity-100'
-                : '!text-n-slate-12',
+                ? `${NO_HOVER.faded} !opacity-100`
+                : `${NO_HOVER.outline} !text-n-slate-12`,
             ]"
             class="!rounded-full !font-medium"
             @click="pickReason(reason.value)"
@@ -629,7 +657,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
             :aria-label="t('COMVOR_SUGGESTION.WHY')"
             :aria-expanded="showsWhy"
             class="!size-11 !text-n-slate-11 aria-expanded:!text-n-iris-11"
-            :class="FOCUS"
+            :class="[FOCUS, NO_HOVER.ghost]"
             @click="showsWhy = !showsWhy"
           />
         </div>
@@ -669,6 +697,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
                   dir="auto"
                   rows="2"
                   class="!mb-0 mt-1 max-h-40 min-h-16 resize-none !bg-n-solid-1 !text-base"
+                  :aria-describedby="noteError ? 'comvor-note-error' : null"
                   :readonly="question.isSaving"
                 />
               </label>
@@ -808,7 +837,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
                       "
                       :aria-expanded="isExpanded"
                       class="relative -mt-1 mb-1 justify-self-start !font-semibold after:absolute after:-inset-x-1 after:-inset-y-3 after:content-['']"
-                      :class="FOCUS"
+                      :class="[FOCUS, NO_HOVER.link]"
                       @click="isExpanded = !isExpanded"
                     />
                   </div>
@@ -824,16 +853,20 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
                     {{ action.line }}
                   </div>
                 </template>
-                <template v-else-if="isEditLive">
+                <div
+                  v-else-if="isEditLive && edit.actions.length"
+                  class="-mb-1 -mt-1.5"
+                  data-testid="suggestion-actions"
+                >
                   <label
                     v-for="action in edit.actions"
                     :key="action.kind"
-                    class="flex min-h-11 cursor-pointer items-start gap-2.5 py-2.5 !leading-normal"
+                    class="flex min-h-11 cursor-pointer items-start gap-2.5 pt-2 !leading-normal"
                   >
                     <Checkbox
                       v-model="action.picked"
                       :disabled="isSending"
-                      class="mt-0.5 shrink-0 [&>input:not(:checked)]:!bg-transparent"
+                      class="mt-0.5 shrink-0 [&>input:checked]:!bg-n-brand [&>input:not(:checked)]:!bg-transparent"
                     />
                     <span class="min-w-0">
                       {{ action.edit_label }}
@@ -850,7 +883,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
                       </span>
                     </span>
                   </label>
-                </template>
+                </div>
               </template>
             </template>
           </div>
@@ -862,6 +895,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
 
         <div
           v-if="shown === 'form' && noteError"
+          id="comvor-note-error"
           class="shrink-0 px-3 pt-1.5 text-n-ruby-11"
         >
           {{ noteError }}
@@ -884,7 +918,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
             variant="outline"
             color="slate"
             :label="t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN')"
-            :class="PRESS"
+            :class="[PRESS, NO_HOVER.outline]"
             class="ms-auto !text-n-slate-12"
             @click="tryAgain"
           />
@@ -900,7 +934,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
                   ? t('COMVOR_SUGGESTION.NOTICE.MOVE_TEXT')
                   : t('COMVOR_SUGGESTION.DISMISS')
             "
-            :class="PRESS"
+            :class="[PRESS, NO_HOVER.solid]"
             class="ms-auto"
             @click="leaveEdit"
           />
@@ -915,7 +949,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
               variant="ghost"
               color="slate"
               :label="t('COMVOR_SUGGESTION.CANCEL')"
-              :class="PRESS"
+              :class="[PRESS, NO_HOVER.ghost]"
               @click="closeQuestion"
             />
             <Button
@@ -925,7 +959,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
               :label="t('COMVOR_SUGGESTION.NOTE.SAVE')"
               :aria-disabled="!canSaveNote"
               :class="MAIN"
-              @click="saveNote"
+              @click="saveNoteOrFix"
             />
           </template>
           <Button
@@ -934,7 +968,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
             variant="ghost"
             color="slate"
             :label="t('COMVOR_SUGGESTION.DISMISS')"
-            :class="PRESS"
+            :class="[PRESS, NO_HOVER.ghost]"
             @click="hideNotice"
           />
           <template v-else>
@@ -945,7 +979,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
               color="slate"
               :label="t('COMVOR_SUGGESTION.CANCEL')"
               :aria-disabled="isSending"
-              :class="PRESS"
+              :class="[PRESS, NO_HOVER.ghost]"
               @click="press(closeEdit, 'edit')"
             />
             <Button
@@ -955,7 +989,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
               color="slate"
               :label="t('COMVOR_SUGGESTION.DISMISS')"
               :aria-disabled="isSending || isNewCard || !!session.busy"
-              :class="PRESS"
+              :class="[PRESS, NO_HOVER.ghost]"
               @click="dismiss"
             />
             <Button
@@ -966,7 +1000,7 @@ const MAIN = `${PRESS} grow group-data-[wide]/suggestion:grow-0 group-data-[wide
               color="slate"
               :label="t('COMVOR_SUGGESTION.EDIT')"
               :aria-disabled="isSending || !!session.busy"
-              :class="PRESS"
+              :class="[PRESS, NO_HOVER.outline]"
               class="!text-n-slate-12"
               @click="press(startEdit, 'input')"
             />

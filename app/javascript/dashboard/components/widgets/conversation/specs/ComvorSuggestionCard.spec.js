@@ -654,6 +654,21 @@ describe('switching chats', () => {
 });
 
 describe('editing', () => {
+  // Its negative margins would cut the edge of the text field.
+  it('has no group of actions when there are none', async () => {
+    const group = () => wrapper.find('[data-testid="suggestion-actions"]');
+    await show('ready_reply_with_actions');
+    await click('Edit');
+    expect(group().exists()).toBe(true);
+    wrapper.unmount();
+
+    store.commit('select', otherChatId);
+    await show('ready_reply');
+    await click('Edit');
+    expect(input().exists()).toBe(true);
+    expect(group().exists()).toBe(false);
+  });
+
   it('takes three presses, sends the change, and asks what was wrong', async () => {
     await show('ready_reply');
     await click('Edit');
@@ -1179,6 +1194,145 @@ describe('after a press: what was wrong, and the note', () => {
     await settled();
     await click('Cancel');
     expect(labels()).toEqual(['Dismiss', 'Edit', 'Send']);
+  });
+
+  describe('when the note does not fit', () => {
+    const openForm = async () => {
+      await sendEdited();
+      reasonAnswer('reason_note_draft');
+      await click('Missing info');
+      await settled();
+      await click('Review and save');
+      await settled();
+    };
+    const refuse = status =>
+      comvorSuggestions.press.mockRejectedValue(failure(status, {}));
+
+    it('brings the answer into view, with the cursor at its end', async () => {
+      await openForm();
+      refuse(422);
+      const answerField = wrapper.find('textarea').element;
+      const scroller = answerField.closest('.overflow-y-auto');
+      vi.spyOn(scroller, 'scrollHeight', 'get').mockReturnValue(300);
+      expect(document.activeElement).toBe(wrapper.find('input').element);
+
+      await click('Save note');
+      expect(document.activeElement).toBe(answerField);
+      expect(answerField.selectionStart).toBe(answerField.value.length);
+      expect(scroller.scrollTop).toBe(300);
+      const error = answerField.getAttribute('aria-describedby');
+      expect(document.getElementById(error).textContent).toContain(
+        "This note doesn't fit."
+      );
+    });
+
+    it('leaves the focus alone for another error', async () => {
+      await openForm();
+      refuse(500);
+      await click('Save note');
+      expect(card().text()).toContain('The note was not saved. Try again.');
+      expect(document.activeElement).toBe(wrapper.find('input').element);
+    });
+
+    it('does not take the focus from the reply box, or in another chat', async () => {
+      await openForm();
+      const other = document.createElement('textarea');
+      document.body.append(other);
+      const slow = later();
+      comvorSuggestions.press.mockReturnValue(slow.wait);
+      await click('Save note');
+      other.focus();
+      slow.reject(failure(422, {}));
+      await flushPromises();
+      expect(card().text()).toContain("This note doesn't fit.");
+      expect(document.activeElement).toBe(other);
+      other.remove();
+
+      await settled();
+      const slower = later();
+      comvorSuggestions.press.mockReturnValue(slower.wait);
+      await click('Save note');
+      reading('ready_reply');
+      store.commit('select', otherChatId);
+      await settled();
+      await click('Edit');
+      await settled();
+      input().element.setSelectionRange(0, 0);
+      slower.reject(failure(422, {}));
+      await flushPromises();
+      expect(input().element.selectionStart).toBe(0);
+    });
+  });
+});
+
+// The shared Button draws a hover colour. A touch screen would keep it on the
+// spot that was tapped last, where another button may be by now.
+describe('hover colours on a touch screen', () => {
+  const unguarded = () =>
+    wrapper
+      .findAll('button')
+      .filter(item => {
+        const classes = item.classes();
+        return (
+          classes.some(name => name.startsWith('hover:')) &&
+          !classes.some(name => name.startsWith('[@media(hover:none)]:'))
+        );
+      })
+      .map(item => item.text() || item.attributes('aria-label'));
+  const expectGuarded = name => {
+    expect(view()).toBe(name);
+    expect(wrapper.findAll('button').length).toBeGreaterThan(0);
+    expect(unguarded()).toEqual([]);
+  };
+
+  it('are taken back on every button and chip', async () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(90);
+    await show('ready_reply_long', data => {
+      data.can_save_note = true;
+    });
+    expect(labels()).toContain('Show all');
+    expectGuarded('card');
+
+    await click('Edit');
+    await settled();
+    expectGuarded('edit');
+    await input().setValue('Changed');
+    reading('none');
+    await click('Send');
+    await pass(2000);
+    await settled();
+    expectGuarded('reason');
+
+    const isSaved = later();
+    comvorSuggestions.press.mockReturnValue(isSaved.wait);
+    await click('Tone');
+    expect(button('Tone').attributes('aria-pressed')).toBe('true');
+    expectGuarded('reason');
+    isSaved.resolve({ data: fixture('reason_note_draft') });
+    await settled();
+    expectGuarded('offer');
+    await click('Review and save');
+    expectGuarded('form');
+  });
+
+  it.each([
+    ['ready_order_long', 'card'],
+    ['notice_no_answer', 'notice'],
+    ['notice_price_changed', 'notice'],
+  ])('are taken back in %s', async (name, shown) => {
+    await show(name);
+    expectGuarded(shown);
+  });
+
+  it('are taken back on the buttons that follow a lost suggestion', async () => {
+    await show('ready_reply');
+    await click('Edit');
+    await settled();
+    reading('writing');
+    newMessage(chatId);
+    await settled();
+    expect(labels()).toEqual(['See new suggestion']);
+    expectGuarded('edit');
   });
 });
 
