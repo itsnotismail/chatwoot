@@ -106,6 +106,15 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       expect(stub).to have_been_requested
     end
 
+    it "takes the account and the conversation from the database, not from the request's spelling or parameters" do
+      stub = stub_card
+
+      get "/api/v1/accounts/0#{account.id}/conversations/0#{conversation.display_id}/suggestion?account_id=999&conversation_id=999", headers: headers
+
+      expect(stub).to have_been_requested.once
+      expect(response).to have_http_status(:ok)
+    end
+
     it 'keeps non-ASCII text byte for byte' do
       stub_card(body: fixture('ready_reply_dhivehi_unchecked'))
 
@@ -121,6 +130,61 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
 
       expect(stub).to have_been_requested
       expect(response).to have_http_status(:ok)
+    end
+  end
+
+  # The browser shows a customer's message before comvor-api has it, so the api
+  # is told which one is the newest, on a read and on a send.
+  describe 'the newest customer message' do
+    let(:newest_headers) { %w[X-Comvor-Newest-Message-Id X-Comvor-Newest-Message-At] }
+
+    def message(**attributes)
+      create(:message, account: account, inbox: inbox, conversation: conversation, **attributes)
+    end
+
+    def sent_headers(with: {})
+      sent = []
+      capture = ->(request) { sent << request.headers.slice(*newest_headers) }
+      stub_card.with(&capture)
+      stub_press('send').with(&capture)
+      show(with: headers.merge(with))
+      press('send', {}, with: headers.merge(with))
+      sent
+    end
+
+    it 'is the incoming one with the highest id, with its time in whole seconds' do
+      message(message_type: :incoming, created_at: Time.zone.at(1_900_000_000))
+      newest = message(message_type: :incoming, created_at: Time.zone.at(1_800_000_000.9))
+      message(message_type: :outgoing)
+      message(message_type: :activity)
+      create(:message, message_type: :incoming)
+
+      expect(sent_headers).to eq([{ 'X-Comvor-Newest-Message-Id' => newest.id.to_s, 'X-Comvor-Newest-Message-At' => '1800000000' }] * 2)
+    end
+
+    it 'is left out when there is none' do
+      message(message_type: :outgoing)
+
+      expect(sent_headers).to eq([{}, {}])
+    end
+
+    it 'is never what the browser says' do
+      forged = { 'X-Comvor-Newest-Message-Id' => '1', 'X-Comvor-Newest-Message-At' => '1' }
+      expect(sent_headers(with: forged)).to eq([{}, {}])
+
+      newest = message(message_type: :incoming)
+      WebMock.reset!
+      expect(sent_headers(with: forged).pluck('X-Comvor-Newest-Message-Id')).to eq([newest.id.to_s] * 2)
+    end
+
+    it 'is not told with the other presses' do
+      message(message_type: :incoming)
+      sent = nil
+      stub_press('dismiss', status: 204, body: '').with { |request| sent = request.headers }
+
+      press('dismiss')
+
+      expect(sent.keys & newest_headers).to be_empty
     end
   end
 
@@ -205,8 +269,54 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       expect(forwarded_body('send', { text: '', actions: [] })).to eq('text' => '', 'actions' => [])
     end
 
+    it 'takes no id from the body' do
+      stub = stub_press('send')
+
+      press('send', { id: 99, conversation_id: 99, account_id: 99 })
+
+      expect(stub).to have_been_requested.once
+      expect(response).to have_http_status(:accepted)
+    end
+
     it 'leaves out what the card left out' do
       expect(forwarded_body('send', {})).to eq({})
+    end
+
+    it 'forwards null, which means left out' do
+      expect(forwarded_body('send', { text: nil, actions: nil })).to eq('text' => nil, 'actions' => nil)
+    end
+
+    it 'takes no field from the query string' do
+      sent = nil
+      stub_press('send').with { |request| sent = JSON.parse(request.body) }
+
+      post "#{card_url}/suggestions/41/send?text=injected&actions[][kind]=close&actions[][picked]=true", params: {}, headers: headers, as: :json
+
+      expect(sent).to eq({})
+    end
+
+    # Rails refuses this one itself, before the controller.
+    it 'answers 400 and sends nothing when the body is broken JSON' do
+      post "#{card_url}/suggestions/41/send", params: '{"text":', headers: headers.merge('CONTENT_TYPE' => 'application/json')
+
+      expect(response).to have_http_status(:bad_request)
+      expect_no_request
+    end
+
+    # Rails makes parameters of these too, without what the person changed.
+    every_press = %w[send dismiss reason note]
+    [['a list', '[{"text":"Hi"}]', 'application/json'], ['a word', '"text"', 'application/json'], ['null', 'null', 'application/json'],
+     ['nothing', '', 'application/json'], ['plain text', '{"text":"Hi"}', 'text/plain'],
+     ['a form', 'text=Hi', 'application/x-www-form-urlencoded']].each do |name, body, type|
+      it "answers 400 and sends nothing when the body is #{name}" do
+        every_press.each do |action|
+          post "#{card_url}/suggestions/41/#{action}", params: body, headers: headers.merge('CONTENT_TYPE' => type)
+
+          expect(response).to have_http_status(:bad_request)
+          expect(response.parsed_body).to eq('error' => 'bad_request')
+        end
+        expect_no_request
+      end
     end
 
     it 'forwards only the reason, or only the title and content, on those routes' do
@@ -221,6 +331,9 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
     # person's edit or unticked box, so the whole press is refused instead.
     [['send', { text: { user_id: 1 } }], ['send', { text: ['a'] }], ['send', { actions: 'close' }],
      ['send', { actions: ['close'] }], ['send', { actions: [{ kind: { a: 1 }, picked: false }] }],
+     ['send', { actions: [{ kind: 'close' }] }], ['send', { actions: [{ picked: false }] }], ['send', { actions: [{}] }],
+     ['send', { actions: [{ kind: 'close', picked: nil }] }], ['send', { actions: [{ kind: 'close', picked: 'false' }] }],
+     ['send', { actions: [{ kind: 'handover', picked: true }, { kind: 'close' }] }],
      ['reason', { reason: ['tone'] }], ['note', { title: 't', content: { a: 1 } }]].each do |action, params|
       it "answers 400 and sends nothing for #{action} with #{params}" do
         press(action, params)
@@ -296,9 +409,13 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
     end
 
     it 'takes no id that is not a number' do
-      post "#{card_url}/suggestions/41%2F..%2F42/send", headers: headers, as: :json
+      strange = ["#{card_url}/suggestions/41%2F..%2F42", "#{card_url}/suggestions/41%2F42", "#{card_url}/suggestions/41x",
+                 "#{card_url}x/suggestions/41", "#{card_url}%2F42/suggestions/41"]
+      strange.each do |url|
+        post "#{url}/send", params: {}, headers: headers, as: :json
 
-      expect(response).not_to be_successful
+        expect(response).not_to be_successful
+      end
       expect_no_request
     end
   end
@@ -328,7 +445,7 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
 
   describe 'when comvor-api cannot be reached or answers nonsense' do
     [Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, Errno::ECONNREFUSED, SocketError, OpenSSL::SSL::SSLError,
-     EOFError].each do |error|
+     EOFError, Net::ProtocolError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Zlib::DataError].each do |error|
       it "answers 503 unavailable on #{error}" do
         stub_request(:post, "#{api_url}/suggestions/41/send").to_raise(error)
 
@@ -339,7 +456,8 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
     end
 
     [[200, '<html>gateway</html>'], [502, '<html>bad gateway</html>'], [429, "rate limit exceeded\n"],
-     [200, ''], [500, ''], [302, '{}']].each do |status, body|
+     [200, ''], [202, ''], [409, ''], [404, ''], [500, ''], [200, '[1]'], [200, '"ready"'], [200, 'null'], [200, "{\"state\":\"\xFF\"}"],
+     [302, '{}']].each do |status, body|
       it "answers 503 unavailable to a #{status} with the body #{body.inspect}" do
         stub_card(status: status, body: body, headers: { 'Location' => 'https://elsewhere.example.test/' })
 
@@ -379,6 +497,16 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       expect(response.headers.to_h.values.join).not_to include(secret)
       expect(response.headers['Set-Cookie'].to_s).not_to include('a=b')
     end
+  end
+
+  it 'gives connecting, reading and writing a few seconds each, and never repeats a call' do
+    stub_press('send')
+    allow(Net::HTTP).to receive(:start).and_call_original
+
+    press('send')
+
+    limits = { open_timeout: 3, read_timeout: 5, write_timeout: 5, max_retries: 0 }
+    expect(Net::HTTP).to have_received(:start).once.with(anything, anything, hash_including(limits))
   end
 
   # A real socket: WebMock does not run Net::HTTP's own timeouts or retries.
@@ -452,13 +580,15 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       stub_card(body: fixture('ready_reply'))
       stub_press('send')
       stub_press('note', status: 201, body: '')
+      stub_press('reason', status: 200, body: fixture('reason_no_note'))
 
       show
+      press('reason', { reason: 'private reason' })
       press('send', { text: 'private words of the reply', actions: [{ kind: 'close', picked: false }] })
       press('note', { title: 'private title', content: 'private note body' })
 
       expect(log.string).to include('Comvor::ReplySuggestionsController#deliver', 'Parameters:', '[FILTERED]')
-      expect(log.string).not_to include(secret, 'private words', 'private title', 'private note', 'Haircut', 'haircut')
+      expect(log.string).not_to include(secret, 'private words', 'private title', 'private note', 'private reason', 'Haircut', 'haircut')
     end
 
     it 'names only the path and the failure when the call fails' do
@@ -475,7 +605,7 @@ RSpec.describe 'Comvor: reply suggestions proxy', type: :request do
       stub_press('send')
       press('send', { text: 'x' })
 
-      expect(Rails.application.config.filter_parameters.map(&:to_s)).not_to include('text', 'content', 'title')
+      expect(Rails.application.config.filter_parameters.map(&:to_s)).not_to include('text', 'content', 'title', 'reason')
     end
   end
 end

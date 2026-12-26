@@ -9,19 +9,21 @@
 # Of the request only the conversation, the suggestion id and the fields the
 # contract lets a person send go on.
 class Comvor::ReplySuggestionsController < Api::V1::Accounts::BaseController
-  # What a person or the AI wrote, kept out of the request log.
-  UNLOGGED_PARAMS = %w[text title content].freeze
+  # What a person or the AI wrote, kept out of the request log. A reason is one
+  # of five words from the card, but any text from another client.
+  UNLOGGED_PARAMS = %w[text title content reason].freeze
+  BOOLEANS = [true, false].freeze
 
   before_action :require_one_identity
   before_action :require_proxy
   before_action :fetch_conversation
 
   def show
-    relay(Net::HTTP::Get, 'suggestion')
+    relay(Net::HTTP::Get, 'suggestion', headers: newest_message_headers)
   end
 
   def deliver
-    press('send', 'text', 'actions')
+    press('send', 'text', 'actions', headers: newest_message_headers)
   end
 
   def dismiss
@@ -61,12 +63,19 @@ class Comvor::ReplySuggestionsController < Api::V1::Accounts::BaseController
     render_not_found unless @conversation && ConversationPolicy.new(pundit_user, @conversation).show?
   end
 
-  def press(action, *fields)
+  def press(action, *fields, headers: {})
+    return render_bad_request unless json_object?
+
     body = request.request_parameters.slice(*fields)
-    return render json: { error: 'bad_request' }, status: :bad_request unless well_formed?(body)
+    return render_bad_request unless well_formed?(body)
 
     body['actions'] = body['actions'].map { |item| item.slice('kind', 'picked') } if body['actions']
-    relay(Net::HTTP::Post, "suggestions/#{params[:id]}/#{action}", body)
+    relay(Net::HTTP::Post, "suggestions/#{params[:id]}/#{action}", body: body, headers: headers)
+  end
+
+  # Of any other body Rails makes parameters that lack the person's changes.
+  def json_object?
+    request.media_type == 'application/json' && request.raw_post.lstrip.start_with?('{')
   end
 
   # A value of the wrong shape refuses the press: left out, a send would go
@@ -78,16 +87,16 @@ class Comvor::ReplySuggestionsController < Api::V1::Accounts::BaseController
   def well_formed_actions?(actions)
     return true if actions.nil?
 
-    actions.is_a?(Array) && actions.all? { |item| item.is_a?(Hash) && item.slice('kind', 'picked').values.all? { |value| scalar?(value) } }
+    actions.is_a?(Array) && actions.all? { |item| item.is_a?(Hash) && item['kind'].is_a?(String) && BOOLEANS.include?(item['picked']) }
   end
 
   def scalar?(value)
     !value.is_a?(Hash) && !value.is_a?(Array)
   end
 
-  def relay(verb, suffix, body = nil)
+  def relay(verb, suffix, body: nil, headers: {})
     path = "accounts/#{Current.account.id}/conversations/#{@conversation.display_id}/#{suffix}"
-    render_answer(Comvor::SuggestionsProxy.call(verb, path, headers: identity_headers, body: body))
+    render_answer(Comvor::SuggestionsProxy.call(verb, path, headers: identity_headers.merge(headers), body: body))
   end
 
   def identity_headers
@@ -96,12 +105,27 @@ class Comvor::ReplySuggestionsController < Api::V1::Accounts::BaseController
       'X-Comvor-Assigned' => @conversation.assignee_id.present?.to_s }
   end
 
+  # The browser shows a customer's message before comvor-api has it. Knowing
+  # which one is the newest, comvor-api neither offers nor sends an answer to an
+  # older one. "+ 0" keeps the planner on this conversation's own messages: for
+  # a plain ORDER BY id LIMIT 1 it may walk the whole table from its end.
+  def newest_message_headers
+    id, created_at = @conversation.messages.incoming.reorder(Arel.sql('messages.id + 0 DESC')).pick(:id, :created_at)
+    return {} unless id
+
+    { 'X-Comvor-Newest-Message-Id' => id.to_s, 'X-Comvor-Newest-Message-At' => created_at.to_i.to_s }
+  end
+
   def render_answer(answer)
     response.headers['Cache-Control'] = 'no-store'
     return render json: { error: 'unavailable' }, status: :service_unavailable unless answer
     return head(answer.status) unless answer.body
 
     render json: answer.body, status: answer.status
+  end
+
+  def render_bad_request
+    render json: { error: 'bad_request' }, status: :bad_request
   end
 
   def render_not_found
