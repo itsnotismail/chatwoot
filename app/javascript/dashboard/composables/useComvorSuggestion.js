@@ -332,6 +332,11 @@ export function useComvorSuggestion({
     theirs.misses = 0;
     endDoubt(theirs, card);
     settlePress(theirs, card, askedAt);
+    // comvor-api names a press for a while only. What it said last stays beside
+    // the typed words: the order may have been placed.
+    if (!card.isUnknown && theirs.edit && card.refusedId === theirs.edit.id) {
+      theirs.edit.notice = card.notice;
+    }
     if (theirs.sent && isCurrent(theirs)) tellSent(theirs);
     theirs.card = card;
   };
@@ -814,7 +819,7 @@ export function useComvorSuggestion({
     theirs.busy = '';
 
     if (refusal) {
-      // A 409 always means that nothing was done.
+      // This press did nothing. What an earlier one did stands in the message.
       theirs.press = null;
       keepTypedText(theirs);
       apply(theirs, refusal);

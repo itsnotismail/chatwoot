@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "ewity_unknown",
+    "title": "",
+    "message": "The shop system did not answer. We don't know yet if the order was placed, so nothing was sent and the team has been told. Check your orders before trying again.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

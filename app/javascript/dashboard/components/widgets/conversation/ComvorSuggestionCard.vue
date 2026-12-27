@@ -301,15 +301,14 @@ const staleText = computed(() => {
   if (edit.value.isUnsure) return t('COMVOR_SUGGESTION.NOTICE.UNSURE');
   if (edit.value.isCutOff) return t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE');
 
-  const { isUnknown, notice: raw } = session.value.card;
   // Also beside the next suggestion: an order can be refused for its price.
-  const isAboutEdit = isUnknown || raw?.suggestion_id === edit.value.id;
-  if (isAboutEdit) {
-    if (raw.code === 'customer_wrote_again') {
-      return t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
-    }
+  const { notice: told } = edit.value;
+  if (told?.code === 'customer_wrote_again') {
+    return t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
+  }
+  if (told || session.value.card.isUnknown) {
     return (
-      [raw.title, raw.message].filter(Boolean).join(' ') ||
+      [told?.title, told?.message].filter(Boolean).join(' ') ||
       t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP')
     );
   }

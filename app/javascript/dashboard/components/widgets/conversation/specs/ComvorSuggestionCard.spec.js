@@ -4575,3 +4575,144 @@ describe('an order whose line about the yes ends out of view', () => {
     expect(presses('send')).toHaveLength(0);
   });
 });
+
+// The code says how a notice looks, the message says what happened: an order can
+// be placed although the code is "action_failed".
+describe('a notice about an order', () => {
+  const PLACE = 'Send and place order';
+  const LINES = [
+    'notice_action_failed_order_maybe_told',
+    'notice_action_failed_order_placed',
+    'notice_action_failed_payment_changed',
+  ];
+  const BOXES = [
+    'notice_ewity_refused_other_system',
+    'notice_ewity_unknown_other_system',
+  ];
+  const ALL = [...LINES, ...BOXES];
+  const said = name => {
+    const { title, message: text } = fixture(name).notice;
+    return [title, text].filter(Boolean).join(' ');
+  };
+  // What stands around it, without the spaces.
+  const own = name =>
+    card()
+      .text()
+      .replace(/\s+/g, ' ')
+      .replace(said(name), '|')
+      .replace(/\s/g, '');
+  // Nothing of the dashboard's own beside what comvor-api said.
+  const expectOnlySaid = name => {
+    expect(view()).toBe('notice');
+    expect(own(name)).toBe(
+      BOXES.includes(name) ? 'Comvorsuggestion|Dismiss' : '|Dismiss'
+    );
+    expect(news()).toBe(said(name));
+    expect(labels()).toEqual(['Dismiss']);
+  };
+  const typeWords = async () => {
+    await show('ready_order_with_words');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+  };
+  const expectSaidBesideWords = name => {
+    expect(view()).toBe('edit');
+    expect(input().element.value).toBe('My own words');
+    expect(own(name)).toMatch(
+      /^Comvorsuggestion\|(Movetoreplybox|Seenewsuggestion)$/
+    );
+    expect(news()).toBe(said(name));
+    expect(button(PLACE)).toBeUndefined();
+  };
+
+  it.each(ALL)('%s says only what comvor-api says', async name => {
+    await show(name);
+    expectOnlySaid(name);
+  });
+
+  it.each(ALL)('%s ends a press, at once or later', async name => {
+    await show('ready_order_with_words');
+    comvorSuggestions.press.mockRejectedValueOnce(failure(409, fixture(name)));
+    await click(PLACE);
+    expectOnlySaid(name);
+    wrapper.unmount();
+
+    store.commit('select', otherChatId);
+    await show('ready_order_with_words');
+    await click(PLACE);
+    reading(name);
+    await pass(2000);
+    expectOnlySaid(name);
+  });
+
+  it.each(ALL)('%s tells what a lost press came to', async name => {
+    await show('ready_order_with_words');
+    comvorSuggestions.press.mockRejectedValueOnce(new Error('Network Error'));
+    reading(name);
+    await click(PLACE);
+    await settled();
+    await click('Try again');
+    await settled();
+    expectOnlySaid(name);
+  });
+
+  it.each(ALL)('%s stands beside typed words, whatever comes', async name => {
+    await typeWords();
+    reading(name);
+    await click(PLACE);
+    await pass(2000);
+    expectSaidBesideWords(name);
+
+    // comvor-api names a press for ten minutes, an edit can stay open longer.
+    reading('none');
+    await setTab('visible');
+    await settled();
+    expectSaidBesideWords(name);
+    reading('writing');
+    newMessage(chatId);
+    await settled();
+    expectSaidBesideWords(name);
+    reading('ready_reply', data => {
+      data.suggestion.id = 42;
+    });
+    await pass(2000);
+    expectSaidBesideWords(name);
+    reading('unknown_state');
+    newMessage(chatId);
+    await settled();
+    expectSaidBesideWords(name);
+  });
+
+  it('is told anew when comvor-api says something else about it', async () => {
+    await typeWords();
+    reading('notice_ewity_unknown_other_system');
+    await click(PLACE);
+    await pass(2000);
+    reading('notice_action_failed_order_placed');
+    await setTab('visible');
+    await settled();
+    expectSaidBesideWords('notice_action_failed_order_placed');
+  });
+
+  it('without a word asks for an update, beside typed words too', async () => {
+    await typeWords();
+    reading('notice_action_failed_order_placed', data => {
+      data.notice.message = '';
+    });
+    await click(PLACE);
+    await pass(2000);
+    expect(card().text()).toContain('needs a newer version');
+  });
+
+  it('about another suggestion says nothing about the words', async () => {
+    await typeWords();
+    reading('notice_action_failed_order_placed', data => {
+      data.notice.suggestion_id = 40;
+    });
+    newMessage(chatId);
+    await settled();
+    expect(card().text()).not.toContain('was placed');
+    expect(card().text()).toContain('The customer wrote again.');
+  });
+});
