@@ -115,8 +115,9 @@ const newSession = (accountId, conversationId) =>
     moving: null, // an edit whose text is on its way to the reply box
     question: null, // after a press: what was wrong, and the note
     hiddenNotices: [],
-    // An order was placed and the customer was not told: kept here until it is
-    // dismissed, the newest last. comvor-api names only the last press.
+    // What comvor-api says about a failed press of this person, the newest last.
+    // It names only the last press. When an order was placed and the customer was
+    // not told, the line is kept until it is dismissed.
     lines: [],
   });
 
@@ -375,6 +376,9 @@ export function useComvorSuggestion({
   };
 
   const keepLine = (theirs, { notice, refusedId }) => {
+    theirs.lines = theirs.lines.filter(
+      line => line.order_placed || line.suggestion_id === refusedId
+    );
     if (!isAlwaysTold(notice) || isHidden(theirs, notice)) return;
     if (!pressed().includes(pressKey(theirs, refusedId))) return;
     const line = { ...notice, keptAt: Date.now() };
@@ -665,10 +669,11 @@ export function useComvorSuggestion({
     openIn.set(theirs, continueAfter);
     clearTimeout(followTimers.get(theirs));
     theirs.reading = null;
-    // What was kept is old: it shows once it was read again. The lines show.
+    // What was kept is old: it shows once it was read again. The line about an
+    // order that was placed shows at once.
     theirs.isLoaded = false;
     theirs.lines = theirs.lines.filter(
-      ({ keptAt }) => Date.now() - keptAt < LINE_FOR
+      line => line.order_placed && Date.now() - line.keptAt < LINE_FOR
     );
     theirs.openingRetries = 0;
     theirs.readUpTo ??= newestKnown();

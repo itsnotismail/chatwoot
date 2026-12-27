@@ -5167,6 +5167,64 @@ describe('what became of a press, beside what came after it', () => {
       expect(view()).toBe('card');
     });
 
+    // "Nothing was sent" is over with a press that was sent, or the person
+    // answers twice. An api without the field does not say that it was placed.
+    describe('only when an order was placed', () => {
+      const PAYMENT = 'notice_action_failed_payment_changed';
+      const FAILED = 'notice_action_failed';
+      const unplaced = data => {
+        delete data.notice.order_placed;
+      };
+
+      it.each([
+        ['ready_order_with_words', PLACE, PAYMENT],
+        ['ready_reply', 'Send', FAILED],
+        ['ready_reply', 'Send', PLACED],
+      ])(
+        'goes when %s was sent with %s after %s',
+        async (state, label, name) => {
+          const { message: text } = fixture(name).notice;
+          await pressThen(state, name, unplaced);
+          expect(lines()).toEqual([text]);
+          await click(label);
+          await pass(1000);
+          expect(lines()).toEqual([text]);
+          reading('none');
+          await pass(1000);
+          expect(view()).toBe('none');
+          expect(lines()).toEqual([]);
+          expect(news()).toBe('Sent.');
+          await goOn('ready_reply');
+          expect(lines()).toEqual([]);
+        }
+      );
+
+      it('goes when the next press was refused', async () => {
+        await pressThen('ready_order_with_words', PAYMENT);
+        reading('notice_price_changed', data => {
+          data.notice.suggestion_id = 42;
+        });
+        await click(PLACE);
+        await pass(2000);
+        expect(card().text()).toContain('No order was placed');
+        expect(lines()).toEqual([]);
+      });
+
+      it('stays while reads fail, but not in a chat that is opened again', async () => {
+        const { message: text } = fixture(FAILED).notice;
+        await pressThen('ready_reply', FAILED);
+        comvorSuggestions.read.mockRejectedValue(failure(503));
+        newMessage(chatId);
+        await pass(20000);
+        expect(lines()).toEqual([text]);
+        store.commit('select', otherChatId);
+        await settled();
+        store.commit('select', chatId);
+        await settled();
+        expect(wrapper.text()).not.toContain(text);
+      });
+    });
+
     it('takes over what comvor-api says later about the same press', async () => {
       const changed = 'notice_action_failed_order_maybe_told';
       await pressThen('writing');
