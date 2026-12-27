@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { flushPromises, mount, shallowMount } from '@vue/test-utils';
 import { createStore } from 'vuex';
 import comvorSuggestions from 'dashboard/api/comvorSuggestions';
+import { CHATWOOT_RESET } from 'dashboard/constants/appEvents';
 import draftMessages from 'dashboard/store/modules/draftMessages';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
@@ -4714,5 +4715,377 @@ describe('a notice about an order', () => {
     await settled();
     expect(card().text()).not.toContain('was placed');
     expect(card().text()).toContain('The customer wrote again.');
+  });
+});
+
+// The person pressed, the order was placed, its message got lost, and the
+// customer has already written again. They tell the customer first, then dismiss
+// the line: it stays while they type, edit and send.
+describe('what became of a press, beside what came after it', () => {
+  const PLACE = 'Send and place order';
+  const PLACED = 'notice_action_failed_order_placed';
+  const TEXT = fixture(PLACED).notice.message;
+  const told = () => wrapper.find('[data-testid="suggestion-told"]');
+  const answers = (state, name = PLACED, edit = () => {}) =>
+    reading(state, data => {
+      data.notice = fixture(name).notice;
+      if (data.suggestion) data.suggestion.id = 42;
+      edit(data);
+    });
+  const pressThen = async (...next) => {
+    await show('ready_order_with_words');
+    await click(PLACE);
+    answers(...next);
+    await pass(2000);
+    await settled();
+  };
+  const dismissTold = async () => {
+    await told().find('button').trigger('click');
+    await flushPromises();
+  };
+  const next = [
+    ['writing', 'writing'],
+    ['ready_reply', 'card'],
+    ['ready_order_with_words', 'card'],
+    ['sending_order', 'placing'],
+  ];
+
+  it('is the line with Dismiss when nothing came after it', async () => {
+    await pressThen('none');
+    expect(view()).toBe('notice');
+    expect(card().text()).toContain(TEXT);
+    expect(told().exists()).toBe(false);
+    expect(news()).toBe(TEXT);
+    await click('Dismiss');
+    expect(view()).toBe('none');
+    expect(comvorSuggestions.press).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(next)('stands above %s', async (state, shown) => {
+    await pressThen(state);
+    expect(view()).toBe(shown);
+    expect(card().text()).not.toContain(TEXT);
+    expect(told().text()).toContain(TEXT);
+    expect(told().element.nextElementSibling).toBe(card().element);
+
+    await dismissTold();
+    await settled();
+    expect(told().exists()).toBe(false);
+    expect(view()).toBe(shown);
+    expect(comvorSuggestions.press).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'notice_action_failed',
+    'notice_action_failed_order_maybe_told',
+    'notice_action_failed_payment_changed',
+  ])('shows the message of %s', async name => {
+    await pressThen('ready_reply', name);
+    expect(told().text()).toContain(fixture(name).notice.message);
+  });
+
+  it.each([
+    'notice_customer_wrote_again',
+    'notice_already_answered',
+    'notice_mode_changed',
+    'notice_window_closed',
+    'notice_no_answer',
+  ])('leaves out %s, as before', async name => {
+    const about = data => {
+      data.notice.suggestion_id = 41;
+    };
+    await pressThen('ready_reply', name, about);
+    expect(told().exists()).toBe(false);
+    answers('writing', name, about);
+    newMessage(chatId);
+    await settled();
+    expect(told().exists()).toBe(false);
+    answers('none', name, about);
+    newMessage(chatId);
+    await settled();
+    expect(view()).toBe('none');
+  });
+
+  it.each(['none', 'writing', 'ready_reply'])(
+    'is only for the person who pressed, in %s',
+    async state => {
+      answers(state);
+      await mountCard();
+      await settled();
+      expect(wrapper.text()).not.toContain(TEXT);
+    }
+  );
+
+  it('leaves the new suggestion usable', async () => {
+    await pressThen('ready_reply');
+    expect(
+      card()
+        .findAll('button')
+        .map(item => item.text())
+        .filter(Boolean)
+    ).toEqual(['Dismiss', 'Edit', 'Send']);
+    await click('Edit');
+    await settled();
+    expect(told().text()).toContain(TEXT);
+    await input().setValue('Your order is placed.');
+    await click('Send');
+    expect(presses('send')[1]).toEqual([
+      chatId,
+      42,
+      'send',
+      { text: 'Your order is placed.' },
+    ]);
+    expect(told().text()).toContain(TEXT);
+  });
+
+  it('stays when the new suggestion is dismissed', async () => {
+    await pressThen('ready_reply');
+    comvorSuggestions.press.mockResolvedValue({ data: '' });
+    comvorSuggestions.read.mockReturnValue(later().wait);
+    await card()
+      .findAll('button')
+      .find(item => item.text() === 'Dismiss')
+      .trigger('click');
+    await flushPromises();
+    expect(presses('dismiss')).toEqual([[chatId, 42, 'dismiss', undefined]]);
+    expect(view()).toBe('reason');
+    expect(told().text()).toContain(TEXT);
+  });
+
+  it('stays while the person writes to the customer', async () => {
+    await pressThen('ready_reply');
+    writeOwn('Your order is placed');
+    await settled();
+    expect(view()).toBe('folded');
+    expect(told().text()).toContain(TEXT);
+  });
+
+  it('is not said twice beside the words of that press', async () => {
+    await show('ready_order_with_words');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    await click(PLACE);
+    answers('writing');
+    await pass(2000);
+    await settled();
+    expect(view()).toBe('edit');
+    expect(card().text()).toContain(TEXT);
+    expect(told().exists()).toBe(false);
+    await click('See new suggestion');
+    await settled();
+    expect(told().text()).toContain(TEXT);
+  });
+
+  it('is there again after another chat, and after a reload', async () => {
+    await pressThen('writing');
+    store.commit('select', otherChatId);
+    reading('none');
+    await settled();
+    expect(wrapper.text()).toBe('');
+    answers('ready_reply');
+    store.commit('select', chatId);
+    await settled();
+    expect(told().text()).toContain(TEXT);
+    wrapper.unmount();
+
+    vi.resetModules();
+    const { default: Reloaded } = await import('../ComvorSuggestionCard.vue');
+    const { default: api } = await import('dashboard/api/comvorSuggestions');
+    api.read.mockImplementation(async () =>
+      answer('ready_reply', data => {
+        data.notice = fixture(PLACED).notice;
+        data.suggestion.id = 42;
+      })
+    );
+    wrapper = mount(Reloaded, {
+      attachTo: document.body,
+      global: { plugins: [store] },
+    });
+    await settled();
+    expect(told().text()).toContain(TEXT);
+  });
+
+  it('is not for the next person who logs in', async () => {
+    await pressThen('ready_reply');
+    emitter.emit(CHATWOOT_RESET);
+    wrapper.unmount();
+    await mountCard();
+    await settled();
+    expect(view()).toBe('card');
+    expect(told().exists()).toBe(false);
+  });
+
+  it('stays hidden once it was dismissed', async () => {
+    await pressThen('writing');
+    await dismissTold();
+    answers('ready_reply');
+    await pass(3000);
+    expect(view()).toBe('card');
+    expect(told().exists()).toBe(false);
+    answers('none');
+    newMessage(chatId);
+    await settled();
+    expect(view()).toBe('none');
+  });
+
+  it('is read out once, before the new suggestion', async () => {
+    await pressThen('ready_reply');
+    expect(news()).toBe(`${TEXT} New Comvor suggestion.`);
+    wrapper.unmount();
+
+    store.commit('select', otherChatId);
+    await pressThen('writing');
+    expect(news()).toBe(TEXT);
+    answers('ready_reply');
+    await pass(3000);
+    expect(news()).toBe('New Comvor suggestion.');
+    await click('Send');
+    expect(news()).toBe('Sending…');
+    expect(told().find('button').attributes('aria-describedby')).toBe(
+      told().find('[dir="auto"]').attributes('id')
+    );
+  });
+
+  it('is not read out again when it was the only line before', async () => {
+    await pressThen('none');
+    expect(news()).toBe(TEXT);
+    answers('ready_reply');
+    newMessage(chatId);
+    await settled();
+    expect(told().exists()).toBe(true);
+    expect(news()).toBe('New Comvor suggestion.');
+  });
+
+  it('is not read out again when it stands alone after the card', async () => {
+    await pressThen('ready_reply');
+    comvorSuggestions.press.mockResolvedValue({ data: '' });
+    answers('none');
+    await card()
+      .findAll('button')
+      .find(item => item.text() === 'Dismiss')
+      .trigger('click');
+    await settled();
+    const said = news();
+    expect(said).toContain('Dismissed.');
+    await pass(31000);
+    expect(view()).toBe('notice');
+    expect(news()).toBe(said);
+  });
+
+  it('says nothing new when it is dismissed, and keeps the focus in the card', async () => {
+    await pressThen('ready_reply');
+    const said = [];
+    const observer = new MutationObserver(() => said.push(news()));
+    observer.observe(wrapper.find('[data-testid="suggestion-news"]').element, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    told().find('button').element.focus();
+    await dismissTold();
+    expect(document.activeElement).toBe(wrapper.element);
+    // The second click of a double click presses nothing.
+    await click('Send');
+    expect(presses('send')).toHaveLength(1);
+    await settled();
+    observer.disconnect();
+    expect(said).toEqual([]);
+  });
+
+  // A phone. The card and the reply box do not fit below the line: the text of
+  // the card would get no room, with a Send below it.
+  describe('in a short window', () => {
+    const { matchMedia } = window;
+    let matching;
+    beforeEach(() => {
+      matching = '(max-height: 720px)';
+      window.matchMedia = vi.fn(query => ({
+        matches: query === matching,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+    });
+    afterEach(() => {
+      window.matchMedia = matchMedia;
+      document.body.innerHTML = '';
+    });
+    const showIn = async () => {
+      await pressThen('ready_reply');
+      const pane = document.createElement('div');
+      document.body.append(pane);
+      vi.spyOn(pane, 'clientHeight', 'get').mockReturnValue(547);
+      wrapper.unmount();
+      wrapper = mount(ComvorSuggestionCard, {
+        attachTo: pane,
+        global: { plugins: [store] },
+      });
+      const replyBoxElement = document.createElement('div');
+      vi.spyOn(replyBoxElement, 'getBoundingClientRect').mockReturnValue({
+        bottom: 600,
+      });
+      wrapper.element.after(replyBoxElement);
+      await settled();
+    };
+    const isScrolling = () => 'data-comvor-tall' in card().attributes();
+    const isRoomKept = () =>
+      wrapper.classes().includes('shrink-0') &&
+      card().classes().includes('max-h-[48dvh]') &&
+      wrapper
+        .find('.overflow-y-auto')
+        .element.parentElement.classList.contains('min-h-20');
+
+    it('keeps room for the text of the card, and scrolls with the reply box', async () => {
+      await showIn();
+      expect(isRoomKept()).toBe(true);
+      expect(isScrolling()).toBe(true);
+      await dismissTold();
+      await settled();
+      expect(isRoomKept()).toBe(false);
+      expect(isScrolling()).toBe(false);
+    });
+
+    it('changes nothing in a higher window', async () => {
+      matching = '';
+      await showIn();
+      expect(isRoomKept()).toBe(false);
+      expect(isScrolling()).toBe(false);
+    });
+
+    it('leaves the room to the emoji menu in a very low one', async () => {
+      matching = '(max-height: 560px)';
+      await showIn();
+      expect(told().exists()).toBe(true);
+      const menu = document.createElement('div');
+      menu.className = 'emoji-dialog';
+      wrapper.element.parentElement.append(menu);
+      await settled();
+      expect(told().exists()).toBe(false);
+      menu.remove();
+      await settled();
+      expect(told().exists()).toBe(true);
+    });
+  });
+
+  it('leaves the new order at its top, and its line about the yes to be read', async () => {
+    const scrolledTo = [];
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolledTo.push(this);
+    };
+    await show('ready_order_with_words');
+    await click(PLACE);
+    isInView = false;
+    answers('ready_order_with_words');
+    await pass(2000);
+    await settled();
+    expect(wrapper.find('.overflow-y-auto').element.scrollTop).toBe(0);
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+    expect(scrolledTo).toHaveLength(1);
+    await settled();
+    await click(PLACE);
+    expect(presses('send')[1][1]).toBe(42);
+    delete Element.prototype.scrollIntoView;
   });
 });

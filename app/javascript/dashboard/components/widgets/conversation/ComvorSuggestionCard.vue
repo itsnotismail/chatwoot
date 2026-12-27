@@ -15,6 +15,7 @@ import { getTypingUsersText } from 'dashboard/helper/commons';
 import {
   formatMinor,
   hasTypedText,
+  isAlwaysTold,
   isTextIn,
   joinTextParts,
   noticeLook,
@@ -98,6 +99,7 @@ const {
   suggestion,
   edit,
   notice,
+  isToldBeside,
   question,
   isSending,
   isReplying,
@@ -335,6 +337,29 @@ const failureText = computed(
 // The same press would only fail again.
 const canTryAgain = computed(() => session.value?.failure !== 'BROKEN');
 
+// The line above the card: what became of an earlier press. An edit of what was
+// pressed says it below the typed words. In a low window the emoji menu needs the
+// room.
+const isToldAbove = computed(
+  () =>
+    isToldBeside.value &&
+    !['none', 'notice'].includes(shown.value) &&
+    !(
+      shown.value === 'edit' &&
+      !failureText.value &&
+      edit.value.id === notice.value.suggestion_id
+    ) &&
+    !(isEmojiMenuOpen.value && isLowWindow.value)
+);
+
+// With that line, the card and the reply box do not fit on a phone either: the
+// text of the card would get no room, with a Send below it. So they scroll there
+// as in a low window. The class in MessagesView begins at the same height.
+const isShortWindow = useMediaQuery('(max-height: 720px)');
+const isSqueezed = computed(
+  () => isToldAbove.value && isShortWindow.value && !isLowWindow.value
+);
+
 // The row below an edit that cannot be sent now.
 const isLost = computed(
   () => !!failureText.value && (!!session.value.press || !!edit.value?.isUnsure)
@@ -472,7 +497,9 @@ const canSaveNote = computed(
 const heightClass = computed(() => {
   if (line.value) return '';
   return [
-    isOrderInView.value ? 'max-h-[64dvh]' : 'max-h-[48dvh]',
+    isOrderInView.value && !isSqueezed.value
+      ? 'max-h-[64dvh]'
+      : 'max-h-[48dvh]',
     '[@media(max-height:560px)]:max-h-[calc(100dvh-8rem)]',
   ];
 });
@@ -643,6 +670,15 @@ watch(
   }
 );
 
+const hideTold = async () => {
+  hideNotice();
+  const hadFocus = root.value.contains(document.activeElement);
+  await nextTick();
+  if (hadFocus && !root.value?.contains(document.activeElement)) {
+    root.value?.focus({ preventScroll: true });
+  }
+};
+
 // "Shorten it" is about the answer, which a small screen may have scrolled away.
 const saveNoteOrFix = async () => {
   const asked = question.value;
@@ -727,10 +763,25 @@ const news = computed(() => {
   }
   return '';
 });
+// Said once, also when it stood alone before something came below it.
+const told = computed(() => {
+  const isInView = isToldAbove.value || shown.value === 'notice';
+  return isInView && isAlwaysTold(notice.value) ? noticeText.value : '';
+});
+let saidLast = '';
+watch(session, () => {
+  saidLast = '';
+});
 watch(
-  [news, () => shown.value === 'card' && suggestion.value?.id],
-  ([text]) => {
-    if (text) announce(text);
+  [news, () => shown.value === 'card' && suggestion.value?.id, told],
+  ([text, id, toldText], [previousText, previousId] = []) => {
+    const isNewLine = !!toldText && toldText !== saidLast;
+    if (toldText) saidLast = toldText;
+    const isSame = text === previousText && id === previousId;
+    if (!isNewLine && (isSame || text === toldText)) return;
+    const above = isNewLine && isToldAbove.value && toldText;
+    const all = [above, text].filter(Boolean).join(' ');
+    if (all) announce(all);
   },
   { immediate: true }
 );
@@ -780,7 +831,7 @@ const fit = () => {
     isEmojiMenuOpen.value ||
     (!!line.value && !!wrapper().querySelector('.n-dropdown-body'));
   isTall.value =
-    isLowWindow.value &&
+    (isLowWindow.value || isSqueezed.value) &&
     !isMenuCut &&
     height + spare > Math.min(pane.clientHeight - 16, room);
 };
@@ -788,7 +839,7 @@ useResizeObserver(
   () => [root.value, wrapper()?.lastElementChild, wrapper()?.parentElement],
   fit
 );
-watch([shown, isLowWindow], fit, { flush: 'post' });
+watch([shown, isLowWindow, isSqueezed], fit, { flush: 'post' });
 // The menus, and the banner above the reply box, come and go.
 const observer = new MutationObserver(() => {
   isEmojiMenuOpen.value = !!wrapper()?.querySelector('.emoji-dialog');
@@ -869,10 +920,41 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
     :aria-label="isShown ? t('COMVOR_SUGGESTION.TITLE') : null"
     :data-wide="width"
     class="group/suggestion relative flex min-h-0 flex-col !outline-none [@media(max-height:560px)]:shrink-0"
+    :class="{ 'shrink-0': isSqueezed }"
     @keydown.enter="onEnter"
   >
     <div class="sr-only" aria-live="polite" data-testid="suggestion-news">
       {{ announcement }}
+    </div>
+
+    <!-- What became of an earlier press, with its own Dismiss -->
+    <div
+      v-if="isToldAbove"
+      class="mx-2 mb-2 flex min-h-14 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-solid border-n-iris-6 bg-n-iris-2 py-1.5 pe-2 ps-3 text-sm leading-normal text-n-slate-12"
+      data-testid="suggestion-told"
+    >
+      <Icon
+        icon="i-ph-sparkle-fill"
+        class="size-4 shrink-0 text-n-iris-9"
+        aria-hidden="true"
+      />
+      <div
+        id="comvor-suggestion-told"
+        class="min-w-0 flex-1 basis-48 py-1.5 [overflow-wrap:anywhere]"
+        dir="auto"
+      >
+        {{ noticeText }}
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        color="slate"
+        :label="t('COMVOR_SUGGESTION.DISMISS')"
+        aria-describedby="comvor-suggestion-told"
+        :class="[PRESS, NO_HOVER.ghost]"
+        class="ms-auto !px-3 !text-n-slate-12"
+        @click="hideTold"
+      />
     </div>
 
     <div
@@ -991,7 +1073,8 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
         <!-- In a very low window the text stays in view: nobody should press
              Send for something they cannot see -->
         <div
-          class="relative flex min-h-0 [@media(max-height:560px)]:min-h-20 flex-col"
+          class="relative flex [@media(max-height:560px)]:min-h-20 flex-col"
+          :class="isSqueezed ? 'min-h-20' : 'min-h-0'"
         >
           <div
             ref="body"

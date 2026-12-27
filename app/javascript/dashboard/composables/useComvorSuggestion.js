@@ -11,11 +11,13 @@ import comvorSuggestions from 'dashboard/api/comvorSuggestions';
 import { CHATWOOT_RESET } from 'dashboard/constants/appEvents';
 import { LocalStorage } from 'shared/helpers/localStorage';
 import { emitter } from 'shared/helpers/mitt';
+import SessionStorage from 'shared/helpers/sessionStorage';
 import {
   EMPTY_CARD,
   changesToSend,
   hasSomethingToSend,
   hasTypedText,
+  isAlwaysTold,
   isCorrected,
   isEditChanged,
   openEdit,
@@ -48,6 +50,10 @@ const TOO_MANY_AT_MOST = 10 * 60 * SECOND;
 const SETTLE_NEW_CARD = 900;
 const SETTLE = 500;
 const HIDDEN_NOTICES = 'comvorHiddenNotices';
+// What this person pressed Send for, the last ones. In the tab, because a chat is
+// forgotten when it is left, and a phone loads the page again.
+const PRESSES = 'comvorPresses';
+const PRESSES_KEPT = 50;
 
 // What is going on in each chat. It outlives the component, so that a press
 // that is still on its way, and text a person typed, are there again after
@@ -76,6 +82,7 @@ emitter.on(CHATWOOT_RESET, () => {
   sessions.clear();
   answeredAccounts.clear();
   pauses.clear();
+  SessionStorage.remove(PRESSES);
 });
 
 const newSession = (accountId, conversationId) =>
@@ -149,6 +156,18 @@ const noteTurnedAway = (theirs, status) => {
   } else if (status === 404) {
     pauseFor(keyOf(theirs), status, TURNED_AWAY_FOR);
   }
+};
+
+const pressKey = (theirs, id) => `${theirs.accountId}:${id}`;
+const wasPressed = (theirs, id) =>
+  (SessionStorage.get(PRESSES) || []).includes(pressKey(theirs, id));
+const notePress = (theirs, id) => {
+  if (wasPressed(theirs, id)) return;
+  const pressed = [
+    ...(SessionStorage.get(PRESSES) || []),
+    pressKey(theirs, id),
+  ];
+  SessionStorage.set(PRESSES, pressed.slice(-PRESSES_KEPT));
 };
 
 const isWorthKeeping = session =>
@@ -705,6 +724,13 @@ export function useComvorSuggestion({
     const current = session.value?.card?.notice;
     return current && !isHidden(current) ? current : null;
   });
+  // What became of a press, when the state is already about something else.
+  const isToldBeside = computed(
+    () =>
+      isAlwaysTold(notice.value) &&
+      session.value.card.state !== 'notice' &&
+      wasPressed(session.value, notice.value.suggestion_id)
+  );
 
   const view = computed(() => {
     const current = session.value;
@@ -736,7 +762,7 @@ export function useComvorSuggestion({
     if (state === 'notice' && notice.value) return 'notice';
     if (question.value) return question.value.step;
     if (state === 'writing' && !current.isExpired) return 'writing';
-    return 'none';
+    return isToldBeside.value ? 'notice' : 'none';
   });
 
   const settle = (delay = SETTLE) => {
@@ -752,7 +778,7 @@ export function useComvorSuggestion({
   // over with every answer, also when nothing changed.
   let lastCardId = null;
   watch(
-    [session, view, () => suggestion.value?.id],
+    [session, view, () => suggestion.value?.id, isToldBeside],
     ([, name, id]) => {
       isNewCard.value = name === 'card' && id !== lastCardId;
       if (name === 'card') lastCardId = id;
@@ -787,6 +813,7 @@ export function useComvorSuggestion({
     const theirs = session.value;
     const { id, kind } = suggestion.value;
     const pressedAt = Date.now();
+    notePress(theirs, id);
     theirs.press = {
       id,
       kind,
@@ -841,7 +868,7 @@ export function useComvorSuggestion({
       await call(theirs, id, 'dismiss');
       theirs.busy = '';
       ask(theirs, { id, isSent: false, canSaveNote: false });
-      theirs.card = EMPTY_CARD;
+      theirs.card = { ...EMPTY_CARD, notice: theirs.card.notice };
       theirs.readAgain = true;
     } catch (error) {
       theirs.busy = '';
@@ -957,6 +984,7 @@ export function useComvorSuggestion({
     suggestion,
     edit,
     notice,
+    isToldBeside,
     question,
     isSending,
     isReplying,

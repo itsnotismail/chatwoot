@@ -39,6 +39,10 @@ const NOTICES = {
 
 export const noticeLook = code => NOTICES[code];
 
+// An order may have been placed without the customer being told. The person who
+// pressed learns that in every state, not only in "notice".
+export const isAlwaysTold = notice => notice?.code === 'action_failed';
+
 const isText = value => typeof value === 'string';
 const isOptionalText = value => value === undefined || isText(value);
 const hasWords = value => isText(value) && !!value.trim();
