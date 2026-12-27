@@ -462,6 +462,7 @@
     "CANCEL": "Cancel",
     "CLOSE": "Close",
     "YOUR_REPLY": "Reply to the customer",
+    "ONLY_ORDER": "Leave empty to send only the order.",
     "ADDS": "Adds: {sentence}",
     "WHY": "Why this?",
     "BASED_ON": "Based on: {sources}",

@@ -226,8 +226,10 @@ const hasOrder = computed(() => !!drawn.value?.order);
 const isOrderInView = computed(
   () => hasOrder.value && ['card', 'edit'].includes(shown.value)
 );
-const saidYes = computed(
-  () => drawn.value?.said_yes?.trim() || t('COMVOR_SUGGESTION.ORDER.SAID_YES')
+const saidYes = computed(() => isOrder.value && drawn.value.said_yes?.trim());
+// The line about the yes holds the same text.
+const basedOn = computed(() =>
+  shown.value === 'card' && !saidYes.value ? suggestion.value.based_on : ''
 );
 // While a person edits, the box they type in must stay the same element, also
 // when the suggestion goes away: only the other parts leave then.
@@ -928,7 +930,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
             {{ typingText }}
           </span>
           <Button
-            v-if="shown === 'card' && suggestion.based_on"
+            v-if="basedOn"
             type="button"
             variant="ghost"
             color="slate"
@@ -985,13 +987,13 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
 
             <template v-else>
               <div
-                v-if="shown === 'card' && showsWhy"
+                v-if="basedOn && showsWhy"
                 dir="auto"
                 class="text-xs text-n-slate-11 [overflow-wrap:anywhere]"
               >
                 {{
                   t('COMVOR_SUGGESTION.BASED_ON', {
-                    sources: suggestion.based_on,
+                    sources: basedOn,
                   })
                 }}
               </div>
@@ -1016,7 +1018,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                   class="[overflow-wrap:anywhere]"
                   data-testid="suggestion-said-yes"
                 >
-                  {{ saidYes }}
+                  {{ saidYes || t('COMVOR_SUGGESTION.ORDER.SAID_YES') }}
                 </div>
                 <div
                   class="grid grid-cols-1 gap-2"
@@ -1050,6 +1052,9 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                         rows="2"
                         :readonly="isSending"
                         :aria-label="t('COMVOR_SUGGESTION.YOUR_REPLY')"
+                        :placeholder="
+                          hasOrder ? t('COMVOR_SUGGESTION.ONLY_ORDER') : null
+                        "
                         class="!mb-0 mt-0.5 max-h-40 min-h-16 resize-none !bg-n-solid-1 !text-base"
                         data-testid="suggestion-input"
                       />

@@ -3970,6 +3970,28 @@ describe('the words beside an order', () => {
       expect(card().text()).toContain('What was wrong?');
     });
 
+    it('says what an empty box means, while the order can still go', async () => {
+      const HINT = 'Leave empty to send only the order.';
+      await edit('ready_order_summary');
+      expect(input().attributes('placeholder')).toBe(HINT);
+      wrapper.unmount();
+
+      store.commit('select', otherChatId);
+      await edit();
+      expect(input().attributes('placeholder')).toBe(HINT);
+      await input().setValue('');
+      reading('none');
+      newMessage(otherChatId);
+      await settled();
+      expect(view()).toBe('edit');
+      expect(input().attributes('placeholder')).toBeUndefined();
+    });
+
+    it('says nothing of the kind for a reply', async () => {
+      await edit('ready_reply_handover');
+      expect(input().attributes('placeholder')).toBeUndefined();
+    });
+
     it('has its box also when there are no words yet', async () => {
       await edit(ORDER, ({ suggestion }) => {
         suggestion.text = '';
@@ -4049,6 +4071,25 @@ describe('the words beside an order', () => {
         expect(saidYes().text()).toBe('The customer said yes.');
       }
     );
+
+    it('takes the place of "Why this?", which says the same', async () => {
+      const why = () => wrapper.find('[aria-label="Why this?"]');
+      await show(ORDER);
+      expect(why().exists()).toBe(false);
+      wrapper.unmount();
+
+      await show(ORDER, ({ suggestion }) => {
+        suggestion.said_yes = ' ';
+      });
+      expect(why().exists()).toBe(true);
+      wrapper.unmount();
+
+      // Not shown there, so it takes the place of nothing.
+      await show('ready_order_summary', ({ suggestion }) => {
+        suggestion.said_yes = SAID_YES;
+      });
+      expect(why().exists()).toBe(true);
+    });
 
     it('is not on a card that places no order', async () => {
       await show('ready_order_summary', ({ suggestion }) => {
