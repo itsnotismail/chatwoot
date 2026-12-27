@@ -5583,6 +5583,17 @@ describe('a customer who answers with a button', () => {
     expect(view()).toBe('card');
   });
 
+  it('is no news any more once a read was answered', async () => {
+    await showAsked('ready_reply');
+    tap(5001);
+    await pass(60000);
+    comvorSuggestions.read.mockRejectedValue(failure(503));
+    const before = reads();
+    store.commit('chat', { id: chatId, updated_at: 2 });
+    await pass(60000);
+    expect(reads() - before).toBe(2);
+  });
+
   it('is asked about when a wait that comvor-api asked for is over', async () => {
     await showAsked('ready_reply');
     comvorSuggestions.press.mockRejectedValueOnce(askToWait(40));
@@ -5653,9 +5664,42 @@ describe('an order that takes long', () => {
     expect(view()).toBe('placing');
     expect(card().text()).toContain(SLOW);
     reading('none');
-    await pass(2000);
+    await pass(10000);
     expect(view()).toBe('none');
     expect(news()).toBe('Sent.');
+  });
+
+  describe('is read every two seconds at first, then every ten', () => {
+    const readsIn = async time => {
+      const before = reads();
+      await pass(time);
+      return reads() - before;
+    };
+
+    it.each([
+      ['of this person', place],
+      ['of a colleague', () => show('sending_order')],
+      [
+        'in a chat that was left',
+        async () => {
+          await place();
+          reading('sending_order', data => {
+            if (comvorSuggestions.read.mock.lastCall[0] === otherChatId) {
+              Object.assign(data, { state: 'none', poll_after_ms: null });
+            }
+          });
+          store.commit('select', otherChatId);
+          await settled();
+        },
+      ],
+    ])('%s', async (_, start) => {
+      await start();
+      await pass(4000);
+      expect(await readsIn(60000)).toBe(30);
+      await pass(30000);
+      expect(await readsIn(60000)).toBe(6);
+      expect(await readsIn(5 * 60000)).toBe(30);
+    });
   });
 
   // comvor-api ends its card after eighteen minutes at the latest.
@@ -5792,8 +5836,8 @@ describe('an order that takes long', () => {
       reading('sending_order');
       await pass(16000);
       before = reads();
-      await pass(10000);
-      expect(reads() - before).toBe(5);
+      await pass(60000);
+      expect(reads() - before).toBe(6);
     });
 
     it.each([false, true])(
@@ -5920,8 +5964,8 @@ describe('an order that takes long', () => {
 
   describe('in a chat that was left meanwhile', () => {
     // It ends after the given minutes, while another chat is open.
-    const leaveUntilItEnds = async (minutes, name, edit) => {
-      await place();
+    const leaveUntilItEnds = async (minutes, name, edit, start = place) => {
+      await start();
       store.commit('select', otherChatId);
       await pass(minutes * 60000);
       reading(name, edit);
@@ -5951,6 +5995,30 @@ describe('an order that takes long', () => {
       expect(card().text()).toContain(
         fixture('notice_action_failed').notice.message
       );
+    });
+
+    it.each([401, 403, 503])('goes on after a %s', async status => {
+      await place();
+      store.commit('select', otherChatId);
+      await settled();
+      comvorSuggestions.read.mockRejectedValue(failure(status, {}));
+      await pass(3 * 60000);
+      reading('sending_order');
+      await pass(10000);
+      await leaveUntilItEnds(1, 'none', undefined, () => {});
+      expect(news()).toBe('Sent.');
+    });
+
+    it('ends when the chat is not there any more', async () => {
+      await place();
+      store.commit('select', otherChatId);
+      await settled();
+      comvorSuggestions.read.mockRejectedValue(failure(404, {}));
+      await pass(4000);
+      const before = reads();
+      // Longer than the pause of a chat that is not there.
+      await pass(6 * 60000);
+      expect(reads()).toBe(before);
     });
   });
 

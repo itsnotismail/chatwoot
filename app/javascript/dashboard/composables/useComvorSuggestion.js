@@ -40,6 +40,9 @@ const WRITING_FOR = 150 * SECOND;
 // is for when it does not answer.
 const LATE_FOR = 10 * 60 * SECOND;
 const PRESS_POLL = 2 * SECOND;
+// An order that was not placed after PRESS_FOR takes minutes. comvor-api limits
+// how often one person may ask, in all chats together.
+const LONG_ORDER_POLL = 10 * SECOND;
 // An order can take minutes. This much later a second line says so.
 const SLOW_AFTER = 60 * SECOND;
 // Chatwoot tells the browser about a tap on a button before it tells
@@ -224,6 +227,19 @@ const endPlacing = theirs => {
   const key = keyOf(theirs);
   const { [key]: ended, ...others } = storedPlacings();
   if (ended) tryTo(() => SessionStorage.set(PLACINGS, others));
+};
+
+// Of this person, or of a colleague.
+const isLongOrder = theirs => {
+  const { press, card } = theirs;
+  if (press && press.kind !== 'order') return false;
+  if (!press && !isOrdering(theirs)) return false;
+  const since = press?.pressedAt ?? placingSince(theirs, card.suggestion.id);
+  return Date.now() - since >= PRESS_FOR;
+};
+const pollEvery = theirs => {
+  if (isLongOrder(theirs)) return LONG_ORDER_POLL;
+  return theirs.press ? PRESS_POLL : theirs.card?.pollAfterMs;
 };
 
 const noticeKey = ({ suggestion_id: id, code }) => `${id || 'unknown'}:${code}`;
@@ -500,8 +516,7 @@ export function useComvorSuggestion({
       : RETRY_AFTER;
     const delay =
       (theirs.misses && retryAfter) ||
-      (theirs.press && PRESS_POLL) ||
-      theirs.card?.pollAfterMs ||
+      pollEvery(theirs) ||
       (Date.now() - theirs.tappedAt < TAP_TAKES && RETRY_AFTER);
     if (!delay) {
       polledFor = '';
@@ -538,14 +553,15 @@ export function useComvorSuggestion({
     const { press } = theirs;
     // After a log-out it belongs to someone who is gone.
     if (sessions.get(keyOf(theirs)) !== theirs || theirs.busy) return;
-    if (
-      !press ||
-      Date.now() + PRESS_POLL - press.pressedAt > followFor(press)
-    ) {
+    const delay = pollEvery(theirs);
+    if (!press || Date.now() + delay - press.pressedAt > followFor(press)) {
       forgetIfDone(theirs);
       return;
     }
 
+    // Like in the open chat: an order goes on without us, a missing chat does not.
+    const isOver = status =>
+      status === 404 || (press.kind !== 'order' && NOT_FOR_US.includes(status));
     const look = async () => {
       if (pauseOf(theirs)) {
         follow(theirs);
@@ -568,10 +584,10 @@ export function useComvorSuggestion({
       if (theirs.reading !== ticket) return;
       theirs.reading = null;
       if (card) apply(theirs, card, askedAt);
-      else if (NOT_FOR_US.includes(status)) endUnsure(theirs, press);
+      else if (isOver(status)) endUnsure(theirs, press);
       follow(theirs);
     };
-    followTimers.set(theirs, setTimeout(look, PRESS_POLL));
+    followTimers.set(theirs, setTimeout(look, delay));
   };
 
   // The account or the chat is left alone. If the chat was just opened, or if
