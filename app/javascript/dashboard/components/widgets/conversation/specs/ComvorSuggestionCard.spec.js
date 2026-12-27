@@ -5141,7 +5141,7 @@ describe('what became of a press, beside what came after it', () => {
       expect(lines()).toEqual([TEXT]);
     });
 
-    it('stands with a second one, the newest first', async () => {
+    it('stands with a second one, the newest at the bottom', async () => {
       const second = fixture('notice_action_failed_order_maybe_told').notice;
       await pressThen('ready_order_with_words');
       reading('notice_action_failed_order_maybe_told', data => {
@@ -5151,19 +5151,19 @@ describe('what became of a press, beside what came after it', () => {
       await pass(2000);
       await settled();
       expect([...lines(), card().text()]).toEqual([
-        second.message,
-        expect.stringContaining(TEXT),
+        TEXT,
+        expect.stringContaining(second.message),
       ]);
       expect(news()).toBe(second.message);
       await goOn('ready_reply');
-      expect(lines()).toEqual([second.message, TEXT]);
+      expect(lines()).toEqual([TEXT, second.message]);
 
       await wrapper
         .findAll('[data-testid="suggestion-told"]')[1]
         .find('button')
         .trigger('click');
       await settled();
-      expect(lines()).toEqual([second.message]);
+      expect(lines()).toEqual([TEXT]);
       expect(view()).toBe('card');
     });
 

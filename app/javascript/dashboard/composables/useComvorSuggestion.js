@@ -116,7 +116,7 @@ const newSession = (accountId, conversationId) =>
     question: null, // after a press: what was wrong, and the note
     hiddenNotices: [],
     // An order was placed and the customer was not told: kept here until it is
-    // dismissed, the newest first. comvor-api names only the last press.
+    // dismissed, the newest last. comvor-api names only the last press.
     lines: [],
   });
 
@@ -381,7 +381,7 @@ export function useComvorSuggestion({
     const at = theirs.lines.findIndex(
       ({ suggestion_id: id }) => id === refusedId
     );
-    if (at < 0) theirs.lines.unshift(line);
+    if (at < 0) theirs.lines.push(line);
     else theirs.lines[at] = line;
   };
 
