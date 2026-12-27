@@ -3887,3 +3887,307 @@ describe('late replies, pauses and typed text left alone', () => {
     });
   });
 });
+
+describe('the words beside an order', () => {
+  const ORDER = 'ready_order_with_words';
+  const SAID_YES = fixture(ORDER).suggestion.said_yes;
+  const box = () => wrapper.find('[data-testid="suggestion-order"]');
+  const texts = () =>
+    wrapper
+      .findAll('[data-testid="suggestion-text"]')
+      .map(item => item.element.textContent);
+  const edit = async (name = ORDER, change = undefined) => {
+    await show(name, change);
+    await click('Edit');
+    await settled();
+  };
+  const refuse = name =>
+    comvorSuggestions.press.mockRejectedValue(failure(409, fixture(name)));
+
+  describe('Edit', () => {
+    it.each([
+      [ORDER, 'Send and place order'],
+      ['ready_order_summary', 'Send'],
+    ])('of %s changes the words, and nothing else', async (name, send) => {
+      await show(name);
+      expect(labels()).toEqual(['Dismiss', 'Edit', send]);
+      const before = { order: box().text(), texts: texts() };
+
+      await click('Edit');
+      expect(input().element.value).toBe(fixture(name).suggestion.text);
+      expect(document.activeElement).toBe(input().element);
+      expect(box().text()).toBe(before.order);
+      expect(texts()).toEqual(before.texts.slice(1));
+      expect(labels()).toEqual(['Cancel', send]);
+    });
+
+    it('is not offered when the chat takes no reply', async () => {
+      await show(ORDER, ({ suggestion }) => {
+        suggestion.can_reply = false;
+      });
+      expect(labels()).toEqual(['Dismiss']);
+    });
+
+    it('has the hand-over as a line, not as a box to untick', async () => {
+      await edit();
+      expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="suggestion-action"]').text()).toBe(
+        'Send will also hand this to the team'
+      );
+      expect(card().text()).not.toContain('Hand this to the team');
+    });
+
+    it('sends only the words, says that it places the order, and asks', async () => {
+      await edit();
+      await input().setValue(' We deliver on Sunday. ');
+      reading('sending_order');
+      await click('Send and place order');
+      expect(view()).toBe('placing');
+      expect(news()).toBe('Placing the order…');
+      await pass(2000);
+      expect(view()).toBe('placing');
+      reading('none');
+      await pass(2000);
+
+      expect(presses('send')).toEqual([
+        [chatId, 41, 'send', { text: 'We deliver on Sunday.' }],
+      ]);
+      expect(card().text()).toContain('Sent. What was wrong? (optional)');
+    });
+
+    it.each([
+      [ORDER, 'Send and place order', ''],
+      ['ready_order_summary', 'Send', '  '],
+    ])('of %s sends an empty text as one', async (name, send, text) => {
+      await edit(name);
+      await input().setValue(text);
+      expect(button(send).attributes('aria-disabled')).toBe('false');
+      reading('none');
+      await click(send);
+      await pass(2000);
+      expect(presses('send')).toEqual([[chatId, 41, 'send', { text: '' }]]);
+      expect(card().text()).toContain('What was wrong?');
+    });
+
+    it('has its box also when there are no words yet', async () => {
+      await edit(ORDER, ({ suggestion }) => {
+        suggestion.text = '';
+        suggestion.customer_gets[0].text = '';
+      });
+      expect(input().element.value).toBe('');
+    });
+
+    it('takes the room of an order', async () => {
+      await edit();
+      expect(card().attributes('data-comvor-suggestion')).toBe('order');
+      expect(card().classes()).toContain('max-h-[64dvh]');
+    });
+
+    it('repeats the total above the button when the order does not fit', async () => {
+      vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(400);
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
+      await edit();
+      expect(wrapper.find('[data-testid="suggestion-total"]').text()).toBe(
+        'Total MVR 450'
+      );
+    });
+  });
+
+  it('draws nothing for words that were deleted', async () => {
+    await show('sending_order_summary');
+    expect(view()).toBe('card');
+    expect(texts()).toEqual(['Shall I place this order?']);
+    expect(box().element.parentElement.firstElementChild).toBe(box().element);
+  });
+
+  it('marks no piece of an order in them', async () => {
+    const words = 'Keep your (order number) and (payment link).';
+    await show(ORDER, ({ suggestion }) => {
+      suggestion.order.payment_link = true;
+      suggestion.text = words;
+      suggestion.customer_gets[0].text = words;
+      suggestion.customer_gets[1].text = '(order number) (payment link)';
+    });
+    expect(texts()[0]).toBe(words);
+    expect(
+      wrapper.findAll('.bg-n-slate-4.rounded').map(item => item.text())
+    ).toEqual(['(order number)', '(payment link)']);
+    expect(
+      wrapper.find('[data-testid="suggestion-text"]').findAll('span')
+    ).toHaveLength(1);
+  });
+
+  describe('what the customer wrote after the yes', () => {
+    const saidYes = () => wrapper.find('[data-testid="suggestion-said-yes"]');
+
+    it('stands in full above the order, also in Edit', async () => {
+      const long = `Mary said yes to this order at 14:00. Since then: \u2068"${'ނުގެންނާތި '.repeat(8)}"\u2069, "stop please", a photo.`;
+      await show(ORDER, ({ suggestion }) => {
+        suggestion.said_yes = long;
+      });
+      const expectAll = () => {
+        expect(saidYes().element.textContent.trim()).toBe(long);
+        expect(saidYes().attributes('dir')).toBe('auto');
+        expect(saidYes().html()).not.toMatch(/line-clamp|truncate|data-clamp/);
+        expect(saidYes().element.compareDocumentPosition(box().element)).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING
+        );
+        expect(card().text()).not.toContain('The customer said yes.');
+      };
+      expectAll();
+      await click('Edit');
+      expectAll();
+    });
+
+    it.each([[undefined], [''], [' ']])(
+      'is the fixed line when the api says %j',
+      async value => {
+        await show(ORDER, ({ suggestion }) => {
+          suggestion.said_yes = value;
+        });
+        expect(saidYes().text()).toBe('The customer said yes.');
+      }
+    );
+
+    it('is not on a card that places no order', async () => {
+      await show('ready_order_summary', ({ suggestion }) => {
+        suggestion.said_yes = SAID_YES;
+      });
+      expect(saidYes().exists()).toBe(false);
+    });
+  });
+
+  describe('when the order can no longer be placed', () => {
+    const expectOnlyWords = text => {
+      expect(input().element.value).toBe(text);
+      expect(box().exists()).toBe(false);
+      expect(card().text()).not.toContain('said yes');
+      expect(card().text()).not.toContain('Then the customer gets');
+      expect(card().text()).not.toContain('Send will also');
+      expect(button('Send and place order')).toBeUndefined();
+    };
+
+    it('keeps only the typed words when the customer writes, also beside a new order', async () => {
+      await edit();
+      await input().setValue('My own words');
+      const { element } = input();
+      reading('writing');
+      newMessage(chatId);
+      await settled();
+      expectOnlyWords('My own words');
+
+      reading('ready_order', data => {
+        data.suggestion.id = 42;
+      });
+      await pass(2000);
+      expectOnlyWords('My own words');
+      expect(input().element).toBe(element);
+      expect(card().text()).toContain('The customer wrote again.');
+      expect(labels()).toEqual(['See new suggestion']);
+      await click('See new suggestion');
+      expect(replyBox).toHaveBeenCalledWith('My own words');
+    });
+
+    it('goes on saying why, also when the new summary is there', async () => {
+      await edit();
+      await input().setValue('My own words');
+      refuse('notice_price_changed');
+      reading('ready_order_summary_after_refusal');
+      await click('Send and place order');
+      const expectReason = () => {
+        expectOnlyWords('My own words');
+        expect(card().text()).toContain('No order was placed');
+        expect(card().text()).toContain('Baby cot is now MVR 380 (was 350).');
+        expect(card().text()).not.toContain('The customer wrote again.');
+        expect(labels()).toEqual(['See new suggestion']);
+      };
+      expectReason();
+      await pass(3000);
+      expectReason();
+      await click('See new suggestion');
+      await settled();
+      expect(view()).toBe('card');
+      expect(
+        wrapper.find('[data-testid="suggestion-warning"]').text()
+      ).toContain('Baby cot is now MVR 380 (was 350).');
+    });
+
+    it('keeps no empty box when the words were deleted', async () => {
+      await edit();
+      await input().setValue('');
+      refuse('notice_price_changed');
+      reading('notice_price_changed');
+      await click('Send and place order');
+      expect(view()).toBe('notice');
+      expect(
+        wrapper.find('[data-testid="suggestion-warning"]').text()
+      ).toContain('No order was placed and nothing was sent.');
+    });
+
+    it('offers to move no words when they were deleted', async () => {
+      await edit();
+      await input().setValue('');
+      reading('none');
+      newMessage(chatId, OUTGOING);
+      await settled();
+      expect(labels()).toEqual(['Dismiss']);
+      await click('Dismiss');
+      expect(replyBox).not.toHaveBeenCalled();
+      expect(view()).toBe('none');
+    });
+  });
+
+  it('choose their direction in Edit too, as the line about the yes does', async () => {
+    await edit();
+    [input(), wrapper.find('[data-testid="suggestion-said-yes"]')].forEach(
+      item => expect(item.attributes('dir')).toBe('auto')
+    );
+  });
+
+  it('are there again when the press was given back', async () => {
+    await edit();
+    await input().setValue('My own words');
+    await click('Send and place order');
+    expect(view()).toBe('placing');
+    await pass(2000);
+    expect(view()).toBe('edit');
+    expect(input().element.value).toBe('My own words');
+    expect(labels()).toEqual(['Cancel', 'Send and place order']);
+  });
+
+  it('stay in view while nobody can tell if the order was placed', async () => {
+    await edit();
+    await input().setValue('My own words');
+    comvorSuggestions.press.mockRejectedValue(new Error('Network Error'));
+    await click('Send and place order');
+    expect(input().element.value).toBe('My own words');
+    expect(card().text()).toContain("We can't tell if this was sent.");
+    expect(labels()).toEqual(['Move to reply box', 'Try again']);
+  });
+
+  it('leave the warning behind when they were deleted and the press was lost', async () => {
+    await edit();
+    await input().setValue('');
+    comvorSuggestions.press.mockRejectedValue(new Error('Network Error'));
+    await click('Send and place order');
+    expect(labels()).toEqual(['Close', 'Try again']);
+    reading('none');
+    await settled();
+    await click('Try again');
+    await settled();
+    expect(card().text()).toContain("We can't tell if this was sent.");
+    expect(labels()).toEqual(['Dismiss']);
+  });
+
+  it('are not hidden by the order of a colleague', async () => {
+    await edit();
+    await input().setValue('My own words');
+    reading('sending_order', data => {
+      data.suggestion.id = 42;
+    });
+    newMessage(chatId);
+    await settled();
+    expect(view()).toBe('edit');
+    expect(input().element.value).toBe('My own words');
+  });
+});

@@ -8,11 +8,6 @@
     "customer_gets": [
       {
         "type": "text",
-        "text": "Sorry Mary, the baby cot is now MVR 380. Here is your order with the new price.",
-        "locked": true
-      },
-      {
-        "type": "text",
         "text": "Baby cot (white) × 1, MVR 380\nMattress × 1, MVR 70\nDelivery, Hithadhoo, MVR 30\nPay: bank transfer\nTotal: MVR 480",
         "locked": true,
         "order_box": true

@@ -15,9 +15,9 @@ import {
   EMPTY_CARD,
   changesToSend,
   hasSomethingToSend,
+  hasTypedText,
   isCorrected,
   isEditChanged,
-  isTextChanged,
   openEdit,
   readCard,
 } from 'dashboard/helper/comvorSuggestionHelper';
@@ -268,14 +268,14 @@ export function useComvorSuggestion({
 
   // The suggestion is gone and was not sent. Text a person typed stays.
   const keepTypedText = (theirs, extra = {}) => {
-    theirs.edit = isTextChanged(theirs.edit)
+    theirs.edit = hasTypedText(theirs.edit)
       ? { ...theirs.edit, ...extra }
       : null;
   };
 
   const endUnsure = (theirs, { id }) => {
     theirs.press = null;
-    theirs.unsure = isTextChanged(theirs.edit) ? null : { id };
+    theirs.unsure = hasTypedText(theirs.edit) ? null : { id };
     keepTypedText(theirs, { isUnsure: true });
   };
 
@@ -713,7 +713,13 @@ export function useComvorSuggestion({
     ) {
       return 'none';
     }
-    if (edit.value) return 'edit';
+    // An order on its way says so, also when its words were edited.
+    const isPlacing =
+      isSending.value &&
+      isEditLive.value &&
+      edit.value.kind === 'order' &&
+      !current.failure;
+    if (edit.value && !isPlacing) return 'edit';
     if (current.unsure) return 'unsure';
     if (current.failure) return 'failed';
 

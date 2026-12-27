@@ -354,3 +354,69 @@ describe('isTextIn', () => {
     expect(isTextIn(draft, text)).toBe(isIn);
   });
 });
+
+describe('the words beside an order, in the answer', () => {
+  const ORDERS = ['ready_order_with_words', 'ready_order_summary'];
+  const changed = (name, edit) =>
+    readCard(change(name, ({ suggestion }) => edit(suggestion))).isUnknown;
+
+  it.each(['ready_reply', ...ORDERS])(
+    'are exactly one part of %s when it is editable',
+    name => {
+      expect(
+        changed(name, suggestion => {
+          suggestion.customer_gets[0].locked = true;
+        })
+      ).toBe(true);
+      expect(
+        changed(name, suggestion =>
+          suggestion.customer_gets.push({
+            type: 'text',
+            text: 'More',
+            locked: false,
+          })
+        )
+      ).toBe(true);
+    }
+  );
+
+  it.each([...ORDERS, 'ready_reply'])(
+    'are no part of %s when it is not editable',
+    name => {
+      const lock = suggestion => {
+        suggestion.editable = false;
+        suggestion.text = '';
+        suggestion.customer_gets[0].locked = true;
+      };
+      expect(changed(name, lock)).toBeUndefined();
+      expect(
+        changed(name, suggestion => {
+          lock(suggestion);
+          suggestion.customer_gets[0].locked = false;
+        })
+      ).toBe(true);
+      expect(
+        changed(name, suggestion => {
+          lock(suggestion);
+          suggestion.text = 'Words';
+        })
+      ).toBe(true);
+    }
+  );
+
+  it('may miss what the customer wrote after the yes, but it is text', () => {
+    const say = value =>
+      changed('ready_order', suggestion => {
+        suggestion.said_yes = value;
+      });
+    expect(say(undefined)).toBeUndefined();
+    expect(say({ a: 1 })).toBe(true);
+  });
+
+  it.each(ORDERS)('may be deleted from %s, and only the text goes', name => {
+    const edit = { ...openEdit(fixture(name).suggestion), text: ' ' };
+    expect(hasSomethingToSend(edit)).toBe(true);
+    expect(changesToSend(edit)).toEqual({ text: '' });
+    expect(isCorrected(edit)).toBe(true);
+  });
+});

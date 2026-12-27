@@ -14,7 +14,7 @@ import { useComvorSuggestion } from 'dashboard/composables/useComvorSuggestion';
 import { getTypingUsersText } from 'dashboard/helper/commons';
 import {
   formatMinor,
-  isTextChanged,
+  hasTypedText,
   isTextIn,
   joinTextParts,
   noticeLook,
@@ -216,15 +216,32 @@ const hasMoreBelow = ref(false);
 const isScrollable = ref(false);
 const showsTotal = ref(false);
 
-const kind = computed(() => suggestion.value?.kind);
-const isOrder = computed(() => kind.value === 'order');
-const hasOrder = computed(() => !!suggestion.value?.order);
+// Beside an edit that cannot be sent, nothing of a suggestion is drawn: it is
+// gone, and the next one is not what the person edits.
+const drawn = computed(() =>
+  shown.value === 'edit' && !isEditLive.value ? null : suggestion.value
+);
+const isOrder = computed(() => drawn.value?.kind === 'order');
+const hasOrder = computed(() => !!drawn.value?.order);
+const isOrderInView = computed(
+  () => hasOrder.value && ['card', 'edit'].includes(shown.value)
+);
+const saidYes = computed(
+  () => drawn.value?.said_yes?.trim() || t('COMVOR_SUGGESTION.ORDER.SAID_YES')
+);
 // While a person edits, the box they type in must stay the same element, also
 // when the suggestion goes away: only the other parts leave then.
 const parts = computed(() => {
   const isEditing = shown.value === 'edit';
   const source = isEditing ? edit.value.parts : suggestion.value?.customer_gets;
-  return joinTextParts(source || [])
+  // Words that were deleted are not sent.
+  const isSent = part =>
+    part.type !== 'text' || part.order_box || !!part.text.trim();
+  return joinTextParts(
+    (source || []).filter(
+      part => isSent(part) || (isEditing && part.locked === false)
+    )
+  )
     .map((part, key) => ({
       ...part,
       key,
@@ -232,23 +249,25 @@ const parts = computed(() => {
     }))
     .filter(part => !isEditing || isEditLive.value || part.isInput);
 });
-// The pieces of an order that do not exist before the press are marked.
+// The pieces of an order that do not exist before the press are marked. In the
+// AI's own words the same signs are only words.
 const piecesOf = part =>
-  splitTokens(part.text, isOrder.value ? suggestion.value.order : null).map(
-    ({ text, isToken }) => ({
-      text,
-      look: [
-        'whitespace-pre-wrap',
-        isToken && 'rounded bg-n-slate-4 px-1 text-n-slate-11',
-      ],
-    })
-  );
+  splitTokens(
+    part.text,
+    isOrder.value && part.locked !== false ? drawn.value.order : null
+  ).map(({ text, isToken }) => ({
+    text,
+    look: [
+      'whitespace-pre-wrap',
+      isToken && 'rounded bg-n-slate-4 px-1 text-n-slate-11',
+    ],
+  }));
 const totalText = computed(() =>
   hasOrder.value
     ? t('COMVOR_SUGGESTION.ORDER.TOTAL', {
         amount: formatMinor(
-          suggestion.value.order.total_minor,
-          suggestion.value.order.currency
+          drawn.value.order.total_minor,
+          drawn.value.order.currency
         ),
       })
     : ''
@@ -258,9 +277,7 @@ const pickedActions = computed(() =>
 );
 const canEdit = computed(
   () =>
-    kind.value === 'reply' &&
-    suggestion.value.editable === true &&
-    suggestion.value.can_reply === true
+    suggestion.value?.editable === true && suggestion.value.can_reply === true
 );
 
 const noticeText = computed(() => {
@@ -281,9 +298,10 @@ const staleText = computed(() => {
   if (edit.value.isUnsure) return t('COMVOR_SUGGESTION.NOTICE.UNSURE');
   if (edit.value.isCutOff) return t('COMVOR_SUGGESTION.NOTICE.UNREACHABLE');
 
-  const { state, isUnknown, notice: raw } = session.value.card;
+  const { isUnknown, notice: raw } = session.value.card;
+  // Also beside the next suggestion: an order can be refused for its price.
   const isAboutEdit = isUnknown || raw?.suggestion_id === edit.value.id;
-  if (state === 'notice' && isAboutEdit) {
+  if (isAboutEdit) {
     if (raw.code === 'customer_wrote_again') {
       return t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
     }
@@ -452,9 +470,7 @@ const canSaveNote = computed(
 const heightClass = computed(() => {
   if (line.value) return '';
   return [
-    hasOrder.value && shown.value === 'card'
-      ? 'max-h-[64dvh]'
-      : 'max-h-[48dvh]',
+    isOrderInView.value ? 'max-h-[64dvh]' : 'max-h-[48dvh]',
     '[@media(max-height:560px)]:max-h-[calc(100dvh-8rem)]',
   ];
 });
@@ -521,11 +537,11 @@ const leaveEdit = () => {
   const theirs = session.value;
   const left = takeEdit();
   const text = left.text.trim();
-  if (isTextChanged(left) && text) move(theirs, left, text);
+  if (hasTypedText(left)) move(theirs, left, text);
 };
 
 const editButtons = computed(() => {
-  const isTyped = isTextChanged(edit.value);
+  const isTyped = hasTypedText(edit.value);
   const tryIt = {
     label: t('COMVOR_SUGGESTION.NOTICE.TRY_AGAIN'),
     run: tryAgain,
@@ -819,9 +835,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
       :class="heightClass"
       :data-view="shown"
       :data-comvor-tall="isTall ? '' : null"
-      :data-comvor-suggestion="
-        hasOrder && shown === 'card' ? 'order' : 'message'
-      "
+      :data-comvor-suggestion="isOrderInView ? 'order' : 'message'"
     >
       <!-- One line: a state, with its buttons -->
       <template v-if="line">
@@ -994,8 +1008,15 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
               </div>
 
               <template v-if="shown === 'card' || shown === 'edit'">
-                <div v-if="isOrder">
-                  {{ t('COMVOR_SUGGESTION.ORDER.SAID_YES') }}
+                <!-- In full: with what the customer wrote after the yes, the
+                     person decides whether to place the order -->
+                <div
+                  v-if="isOrder"
+                  dir="auto"
+                  class="[overflow-wrap:anywhere]"
+                  data-testid="suggestion-said-yes"
+                >
+                  {{ saidYes }}
                 </div>
                 <div
                   class="grid grid-cols-1 gap-2"
@@ -1006,17 +1027,21 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                 >
                   <ComvorSuggestionOrder
                     v-if="isOrder"
-                    :key="suggestion.id"
-                    :order="suggestion.order"
+                    :key="drawn.id"
+                    :order="drawn.order"
                   />
                   <div class="grid min-w-0 auto-rows-max grid-cols-1 gap-2">
-                    <div v-if="isOrder" class="-mb-2 text-xs text-n-slate-11">
+                    <div
+                      v-if="isOrder"
+                      class="text-xs text-n-slate-11"
+                      :class="{ '-mb-2': shown === 'card' }"
+                    >
                       {{ t('COMVOR_SUGGESTION.ORDER.THEN_GETS') }}
                     </div>
                     <template v-for="part in parts" :key="part.key">
                       <ComvorSuggestionOrder
                         v-if="part.order_box"
-                        :order="suggestion.order"
+                        :order="drawn.order"
                       />
                       <textarea
                         v-else-if="part.isInput"
@@ -1125,9 +1150,9 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
           {{ noteError }}
         </div>
         <!-- What the press will do, never scrolled away: nobody should approve
-             what they did not see -->
+             what they did not see. An edit changes nothing here for an order -->
         <div
-          v-if="shown === 'card'"
+          v-if="shown === 'card' || isOrderInView"
           class="shrink-0 px-3 font-semibold"
           :class="{ 'pt-1.5': showsTotal || pickedActions.length }"
         >

@@ -6,7 +6,10 @@
 // the "update" notice, which has no Send.
 
 const STATES = ['none', 'writing', 'ready', 'sending', 'notice'];
-const KINDS = ['reply', 'order_summary', 'order', 'new_total'];
+// The AI's own words stand beside the order here: a person may change or delete
+// them, never the order.
+const ORDER_KINDS = ['order_summary', 'order'];
+const KINDS = ['reply', ...ORDER_KINDS, 'new_total'];
 const ACTION_KINDS = ['handover', 'close'];
 // The one label that says that the press places an order.
 const PLACE_ORDER = 'Send and place order';
@@ -84,7 +87,7 @@ const isKnownSuggestion = suggestion => {
   if (!isObject(suggestion)) return false;
 
   const { kind, customer_gets: parts, order } = suggestion;
-  const hasOrder = kind === 'order' || kind === 'order_summary';
+  const isEditable = suggestion.editable === true;
   if (!isListOf(parts, isKnownPart)) return false;
   const boxes = parts.filter(part => part.order_box).length;
   // The one text a person can edit.
@@ -96,10 +99,12 @@ const isKnownSuggestion = suggestion => {
     !!suggestion.id &&
     KINDS.includes(kind) &&
     boxes === (kind === 'order_summary' ? 1 : 0) &&
-    (!suggestion.editable || kind !== 'reply' || inputs === 1) &&
+    inputs === (isEditable ? 1 : 0) &&
     isListOf(suggestion.actions, isKnownAction) &&
-    (hasOrder ? isKnownOrder(order) : !order) &&
+    (ORDER_KINDS.includes(kind) ? isKnownOrder(order) : !order) &&
     isText(suggestion.text) &&
+    (isEditable || !suggestion.text) &&
+    isOptionalText(suggestion.said_yes) &&
     (kind === 'order'
       ? suggestion.main_button === PLACE_ORDER
       : hasWords(suggestion.main_button))
@@ -200,6 +205,7 @@ export const formatMinor = (minor, currency) => {
 
 export const openEdit = suggestion => ({
   id: suggestion.id,
+  kind: suggestion.kind,
   text: suggestion.text,
   originalText: suggestion.text,
   parts: suggestion.customer_gets,
@@ -212,13 +218,18 @@ export const openEdit = suggestion => ({
 export const isTextChanged = edit =>
   !!edit && edit.text.trim() !== edit.originalText.trim();
 
+// Changed words that are worth keeping when they cannot be sent.
+export const hasTypedText = edit => isTextChanged(edit) && !!edit.text.trim();
+
 // "What was wrong?" is asked after a change of the text or an unticked action.
 export const isCorrected = edit =>
   isTextChanged(edit) ||
   !!edit?.actions.some(action => action.originallyPicked && !action.picked);
 
-// An empty text may go only when a picked action has a sentence of its own.
+// An empty text may go beside an order, or when a picked action has a sentence
+// of its own.
 export const hasSomethingToSend = edit =>
+  ORDER_KINDS.includes(edit.kind) ||
   !!edit.text.trim() ||
   edit.actions.some(action => action.picked && action.sentence);
 

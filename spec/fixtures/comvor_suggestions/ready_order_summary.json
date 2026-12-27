@@ -3,13 +3,13 @@
   "suggestion": {
     "id": 41,
     "kind": "order_summary",
-    "editable": false,
-    "text": "",
+    "editable": true,
+    "text": "Here is your order, Mary.",
     "customer_gets": [
       {
         "type": "text",
         "text": "Here is your order, Mary.",
-        "locked": true
+        "locked": false
       },
       {
         "type": "text",

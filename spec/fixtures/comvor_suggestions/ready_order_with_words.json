@@ -1,0 +1,62 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "order",
+    "editable": true,
+    "text": "We deliver tomorrow between 9 and 12. A colleague will call you before.",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "We deliver tomorrow between 9 and 12. A colleague will call you before.",
+        "locked": false
+      },
+      {
+        "type": "text",
+        "text": "Order (order number) has been placed. Total: MVR 450.\nPay to: Bank account 0000 0000 0000, Example Shop.",
+        "locked": true
+      }
+    ],
+    "actions": [
+      {
+        "kind": "handover",
+        "picked": true,
+        "line": "Send will also hand this to the team",
+        "edit_label": "Hand this to the team",
+        "sentence": ""
+      }
+    ],
+    "order": {
+      "lines": [
+        {
+          "name": "Baby cot",
+          "variant": "white",
+          "quantity": 1,
+          "unit_minor": 35000,
+          "line_minor": 35000
+        },
+        {
+          "name": "Mattress",
+          "variant": "",
+          "quantity": 1,
+          "unit_minor": 7000,
+          "line_minor": 7000
+        }
+      ],
+      "fulfilment": "Delivery, Hithadhoo",
+      "fee_minor": 3000,
+      "payment": "bank transfer",
+      "total_minor": 45000,
+      "currency": "MVR",
+      "payment_link": false
+    },
+    "main_button": "Send and place order",
+    "can_reply": true,
+    "based_on": "Mary said yes to this order at 10:14. Since then: \"When will it come?\", a photo",
+    "said_yes": "Mary said yes to this order at 10:14. Since then: \"When will it come?\", a photo.",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}
