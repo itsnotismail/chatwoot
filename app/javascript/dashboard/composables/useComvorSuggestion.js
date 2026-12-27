@@ -54,6 +54,8 @@ const HIDDEN_NOTICES = 'comvorHiddenNotices';
 // forgotten when it is left, and a phone loads the page again.
 const PRESSES = 'comvorPresses';
 const PRESSES_KEPT = 50;
+// How long the line about a lost message is kept when nobody dismisses it.
+const LINE_FOR = 24 * 60 * 60 * SECOND;
 
 // What is going on in each chat. It outlives the component, so that a press
 // that is still on its way, and text a person typed, are there again after
@@ -113,6 +115,9 @@ const newSession = (accountId, conversationId) =>
     moving: null, // an edit whose text is on its way to the reply box
     question: null, // after a press: what was wrong, and the note
     hiddenNotices: [],
+    // An order was placed and the customer was not told: kept here until it is
+    // dismissed, the newest first. comvor-api names only the last press.
+    lines: [],
   });
 
 const keyOf = theirs => `${theirs.accountId}:${theirs.conversationId}`;
@@ -158,16 +163,38 @@ const noteTurnedAway = (theirs, status) => {
   }
 };
 
-const pressKey = (theirs, id) => `${theirs.accountId}:${id}`;
-const wasPressed = (theirs, id) =>
-  (SessionStorage.get(PRESSES) || []).includes(pressKey(theirs, id));
-const notePress = (theirs, id) => {
-  if (wasPressed(theirs, id)) return;
-  const pressed = [
-    ...(SessionStorage.get(PRESSES) || []),
-    pressKey(theirs, id),
-  ];
-  SessionStorage.set(PRESSES, pressed.slice(-PRESSES_KEPT));
+// A full storage must not stop a Send or a Dismiss.
+const tryTo = store => {
+  try {
+    store();
+  } catch {
+    // It is not remembered then.
+  }
+};
+const pressed = () => SessionStorage.get(PRESSES) || [];
+const notePress = key => {
+  if (pressed().includes(key)) return;
+  tryTo(() =>
+    SessionStorage.set(PRESSES, [...pressed(), key].slice(-PRESSES_KEPT))
+  );
+};
+
+const noticeKey = ({ suggestion_id: id, code }) => `${id || 'unknown'}:${code}`;
+const isHidden = (theirs, notice) =>
+  theirs.hiddenNotices.includes(noticeKey(notice)) ||
+  (!!notice.suggestion_id &&
+    !!LocalStorage.getFlag(
+      HIDDEN_NOTICES,
+      theirs.accountId,
+      noticeKey(notice)
+    ));
+const hide = (theirs, notice) => {
+  const key = noticeKey(notice);
+  if (notice.suggestion_id) {
+    tryTo(() => LocalStorage.setFlag(HIDDEN_NOTICES, theirs.accountId, key));
+  }
+  theirs.hiddenNotices.push(key);
+  theirs.lines = theirs.lines.filter(line => noticeKey(line) !== key);
 };
 
 const isWorthKeeping = session =>
@@ -176,6 +203,7 @@ const isWorthKeeping = session =>
   !!session.sent ||
   !!session.unsure ||
   !!session.moving ||
+  !!session.lines.length ||
   isEditChanged(session.edit) ||
   session.question?.step === 'form';
 
@@ -195,7 +223,7 @@ const forgetIfDone = session => {
  * The state behind the suggestion card: reads and polls it, and makes sure one
  * press is one request.
  *
- * @param {Object} chat - refs or getters: accountId, conversationId (empty
+ * @param {Object} chat - refs or getters: accountId, userId, conversationId (empty
  *   when there is nothing to show a card for), lastMessageId, newestMessageId
  *   (the customer's), newestOfAllId (anybody's), newestReplyId (this person's, to
  *   the customer), isLastMine (the last message is such a reply),
@@ -203,6 +231,7 @@ const forgetIfDone = session => {
  */
 export function useComvorSuggestion({
   accountId,
+  userId,
   conversationId,
   lastMessageId,
   newestMessageId,
@@ -224,6 +253,7 @@ export function useComvorSuggestion({
   let polledSince = 0;
 
   const isCurrent = theirs => session.value === theirs;
+  const pressKey = (theirs, id) => `${unref(userId)}:${theirs.accountId}:${id}`;
   const isTabHidden = () => document.visibilityState === 'hidden';
   const stopPolling = () => clearTimeout(pollTimer);
 
@@ -344,6 +374,17 @@ export function useComvorSuggestion({
     }
   };
 
+  const keepLine = (theirs, { notice, refusedId }) => {
+    if (!isAlwaysTold(notice) || isHidden(theirs, notice)) return;
+    if (!pressed().includes(pressKey(theirs, refusedId))) return;
+    const line = { ...notice, keptAt: Date.now() };
+    const at = theirs.lines.findIndex(
+      ({ suggestion_id: id }) => id === refusedId
+    );
+    if (at < 0) theirs.lines.unshift(line);
+    else theirs.lines[at] = line;
+  };
+
   const apply = (theirs, card, askedAt = Date.now()) => {
     theirs.isLoaded = true;
     theirs.failure = '';
@@ -356,6 +397,8 @@ export function useComvorSuggestion({
     if (!card.isUnknown && theirs.edit && card.refusedId === theirs.edit.id) {
       theirs.edit.notice = card.notice;
     }
+    if (theirs.edit) theirs.edit.isCutOff = false;
+    keepLine(theirs, card);
     if (theirs.sent && isCurrent(theirs)) tellSent(theirs);
     theirs.card = card;
   };
@@ -622,8 +665,11 @@ export function useComvorSuggestion({
     openIn.set(theirs, continueAfter);
     clearTimeout(followTimers.get(theirs));
     theirs.reading = null;
-    // What was kept is old: it shows once it was read again.
+    // What was kept is old: it shows once it was read again. The lines show.
     theirs.isLoaded = false;
+    theirs.lines = theirs.lines.filter(
+      ({ keptAt }) => Date.now() - keptAt < LINE_FOR
+    );
     theirs.openingRetries = 0;
     theirs.readUpTo ??= newestKnown();
     theirs.readUpToAny ??= unref(newestOfAllId);
@@ -710,28 +756,18 @@ export function useComvorSuggestion({
       (!!session.value.press || suggestion.value?.id === edit.value.id)
   );
 
-  const noticeKey = notice => String(notice.suggestion_id || 'unknown');
-  const isHidden = notice =>
-    session.value.hiddenNotices.includes(noticeKey(notice)) ||
-    (!!notice.suggestion_id &&
-      !!LocalStorage.getFlag(
-        HIDDEN_NOTICES,
-        session.value.accountId,
-        noticeKey(notice)
-      ));
-
-  const notice = computed(() => {
-    const current = session.value?.card?.notice;
-    return current && !isHidden(current) ? current : null;
+  const lines = computed(() => session.value?.lines || []);
+  // What the card itself says. A kept line stands above it.
+  const cardNotice = computed(() => {
+    const { isLoaded, card } = session.value || {};
+    const current = isLoaded && card?.notice;
+    if (!current || ['none', 'writing'].includes(card.state)) return null;
+    const key = noticeKey(current);
+    const isLine = lines.value.some(line => noticeKey(line) === key);
+    return isLine || isHidden(session.value, current) ? null : current;
   });
-  // What became of a press, when the state is already about something else.
-  const isToldBeside = computed(
-    () =>
-      isAlwaysTold(notice.value) &&
-      session.value.card.state !== 'notice' &&
-      wasPressed(session.value, notice.value.suggestion_id)
-  );
-
+  // With nothing below them, the last line is drawn as the card.
+  const alone = computed(() => (lines.value.length ? 'notice' : 'none'));
   const view = computed(() => {
     const current = session.value;
     if (!current) return 'none';
@@ -742,7 +778,7 @@ export function useComvorSuggestion({
       !current.press &&
       !current.failure
     ) {
-      return 'none';
+      return alone.value;
     }
     // An order on its way says so, also when its words were edited.
     const isPlacing =
@@ -759,11 +795,18 @@ export function useComvorSuggestion({
       return suggestion.value?.kind === 'order' ? 'placing' : 'card';
     }
     if (state === 'ready') return 'card';
-    if (state === 'notice' && notice.value) return 'notice';
+    if (state === 'notice' && cardNotice.value) return 'notice';
     if (question.value) return question.value.step;
     if (state === 'writing' && !current.isExpired) return 'writing';
-    return isToldBeside.value ? 'notice' : 'none';
+    return alone.value;
   });
+  const notice = computed(
+    () =>
+      cardNotice.value || (view.value === 'notice' ? lines.value.at(-1) : null)
+  );
+  const linesAbove = computed(() =>
+    lines.value.filter(line => line !== notice.value)
+  );
 
   const settle = (delay = SETTLE) => {
     isSettling.value = true;
@@ -778,7 +821,7 @@ export function useComvorSuggestion({
   // over with every answer, also when nothing changed.
   let lastCardId = null;
   watch(
-    [session, view, () => suggestion.value?.id, isToldBeside],
+    [session, view, () => suggestion.value?.id, () => lines.value.length],
     ([, name, id]) => {
       isNewCard.value = name === 'card' && id !== lastCardId;
       if (name === 'card') lastCardId = id;
@@ -813,7 +856,7 @@ export function useComvorSuggestion({
     const theirs = session.value;
     const { id, kind } = suggestion.value;
     const pressedAt = Date.now();
-    notePress(theirs, id);
+    notePress(pressKey(theirs, id));
     theirs.press = {
       id,
       kind,
@@ -868,7 +911,11 @@ export function useComvorSuggestion({
       await call(theirs, id, 'dismiss');
       theirs.busy = '';
       ask(theirs, { id, isSent: false, canSaveNote: false });
-      theirs.card = { ...EMPTY_CARD, notice: theirs.card.notice };
+      theirs.card = EMPTY_CARD;
+      // It was given back after a press: nothing is left to tell.
+      if (pressed().includes(pressKey(theirs, id))) {
+        hide(theirs, { suggestion_id: id, code: 'action_failed' });
+      }
       theirs.readAgain = true;
     } catch (error) {
       theirs.busy = '';
@@ -915,13 +962,8 @@ export function useComvorSuggestion({
     if (!isSettling.value) session.value.unsure = null;
   };
 
-  const hideNotice = () => {
-    if (isSettling.value) return;
-    const key = noticeKey(notice.value);
-    if (notice.value.suggestion_id) {
-      LocalStorage.setFlag(HIDDEN_NOTICES, session.value.accountId, key);
-    }
-    session.value.hiddenNotices.push(key);
+  const hideNotice = (which = notice.value) => {
+    if (!isSettling.value) hide(session.value, which);
   };
 
   const pickReason = async reason => {
@@ -984,7 +1026,7 @@ export function useComvorSuggestion({
     suggestion,
     edit,
     notice,
-    isToldBeside,
+    linesAbove,
     question,
     isSending,
     isReplying,

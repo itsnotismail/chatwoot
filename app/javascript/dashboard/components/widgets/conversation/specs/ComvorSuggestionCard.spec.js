@@ -5088,4 +5088,262 @@ describe('what became of a press, beside what came after it', () => {
     expect(presses('send')[1][1]).toBe(42);
     delete Element.prototype.scrollIntoView;
   });
+
+  // comvor-api names only the last press that ended, and for ten minutes.
+  describe('until it is dismissed', () => {
+    const refused = (name, id = 42) => {
+      const data = fixture(name);
+      data.notice.suggestion_id = id;
+      return failure(409, data);
+    };
+    const lines = () =>
+      wrapper
+        .findAll('[data-testid="suggestion-told"]')
+        .map(item => item.find('[dir="auto"]').text());
+    const goOn = async state => {
+      reading(state, data => {
+        if (data.suggestion) data.suggestion.id = 43;
+      });
+      newMessage(chatId);
+      await settled();
+    };
+
+    it('stands above the refusal of the next press', async () => {
+      await pressThen('ready_order_with_words');
+      comvorSuggestions.press.mockRejectedValueOnce(
+        refused('notice_price_changed')
+      );
+      reading('notice_price_changed', data => {
+        data.notice.suggestion_id = 42;
+      });
+      await click(PLACE);
+      await settled();
+      expect(lines()).toEqual([TEXT]);
+      expect(view()).toBe('notice');
+      expect(card().text()).toContain('No order was placed');
+      expect(card().text()).not.toContain(TEXT);
+
+      await card().find('button').trigger('click');
+      await settled();
+      expect(card().text()).toContain(TEXT);
+      expect(lines()).toEqual([]);
+    });
+
+    it('stays when the next press was sent, which is said', async () => {
+      await pressThen('ready_reply');
+      reading('none');
+      await click('Send');
+      await pass(2000);
+      expect(view()).toBe('notice');
+      expect(card().text()).toContain(TEXT);
+      expect(news()).toBe('Sent.');
+      await goOn('ready_reply');
+      expect(lines()).toEqual([TEXT]);
+    });
+
+    it('stands with a second one, the newest first', async () => {
+      const second = fixture('notice_action_failed_order_maybe_told').notice;
+      await pressThen('ready_order_with_words');
+      reading('notice_action_failed_order_maybe_told', data => {
+        data.notice.suggestion_id = 42;
+      });
+      await click(PLACE);
+      await pass(2000);
+      await settled();
+      expect([...lines(), card().text()]).toEqual([
+        second.message,
+        expect.stringContaining(TEXT),
+      ]);
+      expect(news()).toBe(second.message);
+      await goOn('ready_reply');
+      expect(lines()).toEqual([second.message, TEXT]);
+
+      await wrapper
+        .findAll('[data-testid="suggestion-told"]')[1]
+        .find('button')
+        .trigger('click');
+      await settled();
+      expect(lines()).toEqual([second.message]);
+      expect(view()).toBe('card');
+    });
+
+    it('takes over what comvor-api says later about the same press', async () => {
+      const changed = 'notice_action_failed_order_maybe_told';
+      await pressThen('writing');
+      answers('ready_reply', changed);
+      await pass(2000);
+      await settled();
+      expect(lines()).toEqual([fixture(changed).notice.message]);
+    });
+
+    it.each(['none', PLACED])('stays when reads fail after %s', async state => {
+      await pressThen(state);
+      comvorSuggestions.read.mockRejectedValue(failure(503));
+      newMessage(chatId);
+      await pass(20000);
+      expect([...lines(), card().text()].join()).toContain(TEXT);
+      await click('Dismiss');
+      expect(lines()).toEqual([]);
+      expect(card().exists() ? card().text() : '').not.toContain(TEXT);
+    });
+
+    it('stands above a failed read, also in Edit', async () => {
+      await pressThen('ready_reply');
+      comvorSuggestions.read.mockRejectedValue(failure(503));
+      await click('Edit');
+      await settled();
+      await input().setValue('My own words');
+      newMessage(chatId);
+      await pass(20000);
+      expect(card().text()).toContain("Couldn't reach Comvor.");
+      expect(lines()).toEqual([TEXT]);
+    });
+
+    it('is there in a chat that is opened again, whatever the read says', async () => {
+      await pressThen('writing');
+      store.commit('select', otherChatId);
+      reading('none');
+      await pass(700000);
+      expect(wrapper.text()).toBe('');
+      comvorSuggestions.read.mockRejectedValue(failure(503));
+      store.commit('select', chatId);
+      await settled();
+      expect(card().text()).toContain(TEXT);
+      expect(view()).toBe('notice');
+    });
+
+    it('is over after a day', async () => {
+      await pressThen('writing');
+      store.commit('select', otherChatId);
+      reading('none');
+      await pass(24 * 60 * 60 * 1000);
+      store.commit('select', chatId);
+      await settled();
+      expect(wrapper.text()).toBe('');
+    });
+
+    it('is not hidden by an earlier Dismiss of something else', async () => {
+      await show('unknown_kind', data => {
+        data.suggestion.id = 41;
+      });
+      await click('Dismiss');
+      wrapper.unmount();
+      await pressThen('none');
+      expect(card().text()).toContain(TEXT);
+    });
+
+    it('comes back beside the typed words after a 404', async () => {
+      await show('ready_order_with_words');
+      await click('Edit');
+      await settled();
+      await input().setValue('My own words');
+      await click(PLACE);
+      reading(PLACED);
+      await pass(2000);
+      comvorSuggestions.read.mockRejectedValueOnce(failure(404));
+      newMessage(chatId);
+      await settled();
+      expect(card().text()).toContain("Couldn't reach Comvor.");
+      expect(lines()).toEqual([TEXT]);
+      await pass(300000);
+      reading(PLACED);
+      newMessage(chatId);
+      await settled();
+      expect(card().text()).toContain(TEXT);
+      expect(card().text()).not.toContain("Couldn't reach Comvor.");
+      expect(lines()).toEqual([]);
+    });
+
+    it('is not drawn for a card that was given back and dismissed', async () => {
+      await show('ready_order_with_words');
+      await click(PLACE);
+      await pass(2000);
+      await settled();
+      expect(view()).toBe('card');
+      comvorSuggestions.press.mockResolvedValue({ data: '' });
+      answers('none', 'notice_action_failed');
+      await click('Dismiss');
+      await settled();
+      expect(view()).toBe('reason');
+      expect(lines()).toEqual([]);
+      await pass(31000);
+      expect(view()).toBe('none');
+    });
+
+    it('is not for another person in the same tab', async () => {
+      const users = JSON.parse(sessionStorage.getItem('comvorPresses') || '[]');
+      await pressThen('writing');
+      const [key] = JSON.parse(sessionStorage.getItem('comvorPresses')).filter(
+        item => !users.includes(item)
+      );
+      expect(key).toBe(`1:${accountId}:41`);
+    });
+
+    it('gives way to a customer who wrote after the window had closed', async () => {
+      await show('ready_reply');
+      await click('Edit');
+      await settled();
+      await input().setValue('My own words');
+      comvorSuggestions.press.mockRejectedValueOnce(
+        refused('notice_window_closed', 41)
+      );
+      reading('notice_window_closed', data => {
+        data.notice.suggestion_id = 41;
+      });
+      await click('Send');
+      await settled();
+      expect(card().text()).toContain('24 hours');
+      await goOn('ready_reply');
+      expect(card().text()).toContain('The customer wrote again.');
+      expect(card().text()).not.toContain('24 hours');
+    });
+
+    it('does not stop Send when the storage is full', async () => {
+      await show('ready_reply');
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('QuotaExceededError');
+      });
+      await click('Send');
+      expect(presses('send')).toHaveLength(1);
+    });
+
+    it('does not stop a Dismiss either', async () => {
+      await show('ready_order_with_words');
+      await click(PLACE);
+      await pass(2000);
+      await settled();
+      comvorSuggestions.press.mockResolvedValue({ data: '' });
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('QuotaExceededError');
+      });
+      answers('none', 'notice_action_failed');
+      await click('Dismiss');
+      await settled();
+      expect(view()).toBe('reason');
+      expect(lines()).toEqual([]);
+    });
+
+    it('has room for the card below two lines on a higher phone', async () => {
+      const { matchMedia } = window;
+      window.matchMedia = vi.fn(query => ({
+        matches: query === '(max-height: 860px)',
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+      await pressThen('ready_order_with_words');
+      expect(wrapper.classes()).not.toContain('shrink-0');
+      reading('ready_reply', data => {
+        data.notice = fixture(PLACED).notice;
+        data.notice.suggestion_id = 42;
+        data.suggestion.id = 43;
+      });
+      await click(PLACE);
+      await pass(2000);
+      await settled();
+      expect(lines()).toHaveLength(2);
+      expect(wrapper.classes()).toContain('shrink-0');
+      window.matchMedia = matchMedia;
+    });
+  });
 });

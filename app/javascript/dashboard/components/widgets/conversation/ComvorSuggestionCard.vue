@@ -99,7 +99,7 @@ const {
   suggestion,
   edit,
   notice,
-  isToldBeside,
+  linesAbove,
   question,
   isSending,
   isReplying,
@@ -124,6 +124,7 @@ const {
   saveNote,
 } = useComvorSuggestion({
   accountId,
+  userId: currentUserId,
   conversationId,
   lastMessageId: computed(() => lastMessage.value?.id),
   newestMessageId,
@@ -285,10 +286,9 @@ const canEdit = computed(
     suggestion.value?.editable === true && suggestion.value.can_reply === true
 );
 
-const noticeText = computed(() => {
-  if (!notice.value) return '';
-  return notice.value.message || t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP');
-});
+const textOf = said =>
+  said ? said.message || t('COMVOR_SUGGESTION.NOTICE.UPDATE_APP') : '';
+const noticeText = computed(() => textOf(notice.value));
 
 // The suggestion being edited is gone. What was typed stays, without a Send.
 const isNewComing = computed(() => {
@@ -305,7 +305,11 @@ const staleText = computed(() => {
 
   // Also beside the next suggestion: an order can be refused for its price.
   const { notice: told } = edit.value;
-  if (told?.code === 'customer_wrote_again') {
+  const hasWritten = newestMessageId.value > edit.value.readUpTo;
+  if (
+    told?.code === 'customer_wrote_again' ||
+    (told?.code === 'window_closed' && hasWritten)
+  ) {
     return t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN');
   }
   if (told || session.value.card.isUnknown) {
@@ -321,7 +325,7 @@ const staleText = computed(() => {
   if (last && last.message_type !== MESSAGE_TYPE.INCOMING) {
     return t('COMVOR_SUGGESTION.NOTICE.ALREADY_ANSWERED');
   }
-  return newestMessageId.value > edit.value.readUpTo
+  return hasWritten
     ? t('COMVOR_SUGGESTION.NOTICE.WROTE_AGAIN')
     : t('COMVOR_SUGGESTION.NOTICE.OUT_OF_DATE');
 });
@@ -337,29 +341,6 @@ const failureText = computed(
 // The same press would only fail again.
 const canTryAgain = computed(() => session.value?.failure !== 'BROKEN');
 
-// The line above the card: what became of an earlier press. An edit of what was
-// pressed says it below the typed words. In a low window the emoji menu needs the
-// room.
-const isToldAbove = computed(
-  () =>
-    isToldBeside.value &&
-    !['none', 'notice'].includes(shown.value) &&
-    !(
-      shown.value === 'edit' &&
-      !failureText.value &&
-      edit.value.id === notice.value.suggestion_id
-    ) &&
-    !(isEmojiMenuOpen.value && isLowWindow.value)
-);
-
-// With that line, the card and the reply box do not fit on a phone either: the
-// text of the card would get no room, with a Send below it. So they scroll there
-// as in a low window. The class in MessagesView begins at the same height.
-const isShortWindow = useMediaQuery('(max-height: 720px)');
-const isSqueezed = computed(
-  () => isToldAbove.value && isShortWindow.value && !isLowWindow.value
-);
-
 // The row below an edit that cannot be sent now.
 const isLost = computed(
   () => !!failureText.value && (!!session.value.press || !!edit.value?.isUnsure)
@@ -372,6 +353,27 @@ const editText = computed(() =>
     .filter(Boolean)
     .join(' ')
 );
+
+// What became of earlier presses, above the card. An edit can say it below the
+// typed words. In a low window the emoji menu needs the room.
+const toldAbove = computed(() =>
+  isEmojiMenuOpen.value && isLowWindow.value
+    ? []
+    : linesAbove.value.filter(
+        line => shown.value !== 'edit' || !editText.value.includes(textOf(line))
+      )
+);
+
+// With them, the card and the reply box do not fit on a phone either: the text of
+// the card would get no room, with a Send below it. So they scroll there as in a
+// low window. The class in MessagesView begins at the larger height.
+const isTooLowForOne = useMediaQuery('(max-height: 720px)');
+const isTooLowForTwo = useMediaQuery('(max-height: 860px)');
+const isSqueezed = computed(() => {
+  const count = toldAbove.value.length;
+  if (!count || isLowWindow.value) return false;
+  return count > 1 ? isTooLowForTwo.value : isTooLowForOne.value;
+});
 
 // Where the focus goes after a press. Safari does not focus a button that is
 // clicked, so the press itself says it, not the button that had the focus.
@@ -670,8 +672,8 @@ watch(
   }
 );
 
-const hideTold = async () => {
-  hideNotice();
+const hideTold = async which => {
+  hideNotice(which);
   const hadFocus = root.value.contains(document.activeElement);
   await nextTick();
   if (hadFocus && !root.value?.contains(document.activeElement)) {
@@ -742,6 +744,10 @@ const sendWhenRead = () => {
   announce(saidYes.value);
 };
 
+const isLineAlone = computed(
+  () => shown.value === 'notice' && isAlwaysTold(notice.value)
+);
+
 // One short sentence when something is new or decided. "Writing" is not said:
 // it follows every message of the customer.
 const news = computed(() => {
@@ -751,6 +757,7 @@ const news = computed(() => {
   }
   if (shown.value === 'card') return t('COMVOR_SUGGESTION.READY');
   if (shown.value === 'notice') {
+    if (isLineAlone.value) return '';
     return [notice.value.title, noticeText.value].filter(Boolean).join(' ');
   }
   if (noteError.value) return noteError.value;
@@ -763,25 +770,25 @@ const news = computed(() => {
   }
   return '';
 });
-// Said once, also when it stood alone before something came below it.
-const told = computed(() => {
-  const isInView = isToldAbove.value || shown.value === 'notice';
-  return isInView && isAlwaysTold(notice.value) ? noticeText.value : '';
-});
-let saidLast = '';
+// Each line is said once, also when it stood alone before something came below it.
+const told = computed(() => [
+  ...toldAbove.value.map(textOf),
+  ...(isLineAlone.value ? [noticeText.value] : []),
+]);
+let said = [];
 watch(session, () => {
-  saidLast = '';
+  said = [];
 });
 watch(
   [news, () => shown.value === 'card' && suggestion.value?.id, told],
-  ([text, id, toldText], [previousText, previousId] = []) => {
-    const isNewLine = !!toldText && toldText !== saidLast;
-    if (toldText) saidLast = toldText;
+  ([text, id, texts], [previousText, previousId] = []) => {
+    const fresh = texts.filter(item => !said.includes(item));
+    said.push(...fresh);
     const isSame = text === previousText && id === previousId;
-    if (!isNewLine && (isSame || text === toldText)) return;
-    const above = isNewLine && isToldAbove.value && toldText;
-    const all = [above, text].filter(Boolean).join(' ');
-    if (all) announce(all);
+    if (fresh.length || !isSame) {
+      const all = [...fresh, !isSame && text].filter(Boolean).join(' ');
+      if (all) announce(all);
+    }
   },
   { immediate: true }
 );
@@ -929,7 +936,8 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
 
     <!-- What became of an earlier press, with its own Dismiss -->
     <div
-      v-if="isToldAbove"
+      v-for="kept in toldAbove"
+      :key="kept.suggestion_id"
       class="mx-2 mb-2 flex min-h-14 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-solid border-n-iris-6 bg-n-iris-2 py-1.5 pe-2 ps-3 text-sm leading-normal text-n-slate-12"
       data-testid="suggestion-told"
     >
@@ -939,21 +947,21 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
         aria-hidden="true"
       />
       <div
-        id="comvor-suggestion-told"
+        :id="`comvor-suggestion-told-${kept.suggestion_id}`"
         class="min-w-0 flex-1 basis-48 py-1.5 [overflow-wrap:anywhere]"
         dir="auto"
       >
-        {{ noticeText }}
+        {{ textOf(kept) }}
       </div>
       <Button
         type="button"
         variant="ghost"
         color="slate"
         :label="t('COMVOR_SUGGESTION.DISMISS')"
-        aria-describedby="comvor-suggestion-told"
+        :aria-describedby="`comvor-suggestion-told-${kept.suggestion_id}`"
         :class="[PRESS, NO_HOVER.ghost]"
         class="ms-auto !px-3 !text-n-slate-12"
-        @click="hideTold"
+        @click="hideTold(kept)"
       />
     </div>
 
@@ -1393,7 +1401,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
             color="slate"
             :label="t('COMVOR_SUGGESTION.DISMISS')"
             :class="[PRESS, NO_HOVER.ghost]"
-            @click="hideNotice"
+            @click="hideNotice()"
           />
           <template v-else>
             <Button
