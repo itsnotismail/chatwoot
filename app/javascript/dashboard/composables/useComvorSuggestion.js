@@ -127,6 +127,7 @@ const newSession = (accountId, conversationId) =>
     readUpToReplies: 0,
     // Own replies that were accepted from this browser, or that arrived late.
     replies: 0,
+    readAt: 0, // when it began
     tappedAt: 0, // when the customer last answered with a button
     failure: '', // UNREACHABLE, TOO_MANY, BROKEN
     isExpired: false, // asked for as long as it makes sense
@@ -322,6 +323,8 @@ export function useComvorSuggestion({
     (theirs.replies > theirs.readUpToReplies ||
       unref(newestReplyId) > theirs.readUpToAny);
   const isOutdated = theirs => isBehind(theirs) || isReplyNews(theirs);
+  // The customer answered with a button, and no read since then was answered.
+  const isTapNews = theirs => theirs.tappedAt > theirs.readAt;
 
   const call = async (theirs, id, action, body) => {
     try {
@@ -575,7 +578,7 @@ export function useComvorSuggestion({
   // someone wrote, it is read when that ends.
   const waitForPause = (theirs, { until, failure }) => {
     const isNews = isOutdated(theirs);
-    const isDue = isNews || isOrdering(theirs);
+    const isDue = isNews || isTapNews(theirs) || isOrdering(theirs);
     if (isDue || !theirs.isLoaded) theirs.isOverdue = true;
     if (theirs.isOverdue) readLater(theirs, until - Date.now());
     theirs.isLoaded = true; // what was kept here may show
@@ -621,7 +624,7 @@ export function useComvorSuggestion({
 
     // A few more tries by itself, then the person decides. Without a card
     // there is nothing to decide about, but a new message may well get one.
-    const isNews = isOutdated(theirs);
+    const isNews = isOutdated(theirs) || isTapNews(theirs);
     if (isNews || isShowing) {
       theirs.misses += 1;
       if (theirs.misses <= (isNews ? 2 : 1)) {
@@ -692,6 +695,7 @@ export function useComvorSuggestion({
       pauses.delete(theirs.accountId);
       pauses.delete(keyOf(theirs));
       Object.assign(theirs, { readUpTo, readUpToAny, readUpToReplies });
+      theirs.readAt = askedAt;
       apply(theirs, card, askedAt);
       schedule(theirs);
     } else {

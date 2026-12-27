@@ -5570,6 +5570,32 @@ describe('a customer who answers with a button', () => {
     expect(reads() - before).toBeLessThanOrEqual(6);
   });
 
+  it('is asked about again when the first read fails, as for a new message', async () => {
+    await showAsked();
+    await pass(11 * 60000);
+    comvorSuggestions.read.mockRejectedValueOnce(failure(503));
+    tap(5001);
+    await settled();
+    const before = reads();
+    reading('ready_order');
+    await pass(3000);
+    expect(reads()).toBe(before + 1);
+    expect(view()).toBe('card');
+  });
+
+  it('is asked about when a wait that comvor-api asked for is over', async () => {
+    await showAsked('ready_reply');
+    comvorSuggestions.press.mockRejectedValueOnce(askToWait(40));
+    await click('Dismiss');
+    const before = reads();
+    tap(5001);
+    await pass(30000);
+    expect(reads()).toBe(before);
+    reading('ready_order');
+    await pass(12000);
+    expect(labels()).toContain('Send and place order');
+  });
+
   it('counts once: an old answer in the history is no news', async () => {
     put([message(INCOMING, 6000)]);
     await show('none');
@@ -5690,6 +5716,46 @@ describe('an order that takes long', () => {
     expect(card().text()).toBe(PLACING);
     await pass(31000);
     expect(card().text()).toContain(SLOW);
+  });
+
+  it('starts over for another order that follows at once', async () => {
+    await show('sending_order');
+    await pass(61000);
+    expect(card().text()).toContain(SLOW);
+    reading('sending_order', data => {
+      data.suggestion.id = 42;
+    });
+    await pass(2000);
+    expect(view()).toBe('placing');
+    expect(card().text()).toBe(PLACING);
+    await pass(61000);
+    expect(card().text()).toContain(SLOW);
+  });
+
+  it('does not get the line of the chat before it', async () => {
+    await show('sending_order');
+    await pass(30000);
+    comvorSuggestions.read.mockImplementation(async id =>
+      answer('sending_order', data => {
+        data.suggestion.id = id === chatId ? 41 : 42;
+      })
+    );
+    store.commit('select', otherChatId);
+    await settled();
+    await pass(35000);
+    expect(card().text()).toBe(PLACING);
+    await pass(30000);
+    expect(card().text()).toContain(SLOW);
+  });
+
+  it('is forgotten at log-out', async () => {
+    await show('sending_order');
+    const key = `${accountId}:${chatId}`;
+    const stored = () =>
+      JSON.parse(sessionStorage.getItem('comvorPlacings') || '{}');
+    expect(stored()).toHaveProperty(key);
+    emitter.emit(CHATWOOT_RESET);
+    expect(stored()).toEqual({});
   });
 
   describe('while the connection is lost', () => {

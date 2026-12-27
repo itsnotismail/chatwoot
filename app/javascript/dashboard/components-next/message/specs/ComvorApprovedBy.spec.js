@@ -87,6 +87,12 @@ describe('who approved a message of the AI', () => {
     ]);
   });
 
+  it('takes its direction from the name', () => {
+    const list = show([sent('We deliver.', ADAM)]);
+    const line = list.find('[data-testid="comvor-approved-by"]');
+    expect(line.attributes('dir')).toBe('auto');
+  });
+
   it('is left out for someone who has left', () => {
     const list = show([sent('We deliver.', 99)]);
     expect(linesOf(list)).toEqual([]);
