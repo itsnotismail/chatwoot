@@ -8,7 +8,7 @@
     "customer_gets": [
       {
         "type": "text",
-        "text": "Quick check on order 1042: the till total is MVR 455. We quoted MVR 450.",
+        "text": "Quick check on order 1042: the shop's total is MVR 455. We quoted MVR 450.",
         "locked": true
       },
       {
