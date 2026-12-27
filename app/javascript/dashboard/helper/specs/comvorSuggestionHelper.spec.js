@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync } from 'fs';
+import MessageFormatter from 'shared/helpers/MessageFormatter';
 import {
   changesToSend,
   formatMinor,
@@ -10,6 +11,7 @@ import {
   noticeLook,
   openEdit,
   readCard,
+  splitBold,
   splitTokens,
 } from '../comvorSuggestionHelper';
 
@@ -418,5 +420,51 @@ describe('the words beside an order, in the answer', () => {
     expect(hasSomethingToSend(edit)).toBe(true);
     expect(changesToSend(edit)).toEqual({ text: '' });
     expect(isCorrected(edit)).toBe(true);
+  });
+});
+
+describe('splitBold', () => {
+  const TEXTS = [
+    'No signs at all.',
+    '**All of it**',
+    'Swaddle **MVR 155** and __two__ more',
+    '**one\ntwo**',
+    '**not\n\nover paragraphs**',
+    'Not ** closed, and 2 ** 3 ** 4',
+    'snake__case__name and a**b**c',
+    '**ބޮނޑި** އެނދު: **350**',
+    '**a **b** c**',
+    '****',
+    '',
+  ];
+  const boldOf = text =>
+    splitBold(text)
+      .filter(piece => piece.isBold)
+      .map(piece => piece.text);
+
+  // The chat is the measure: the same words are bold there after the press.
+  it.each(TEXTS)('has the same words bold as the chat: %j', text => {
+    const html = new DOMParser().parseFromString(
+      new MessageFormatter(text).formattedMessage,
+      'text/html'
+    );
+    const inChat = [...html.querySelectorAll('strong')]
+      .filter(item => !item.parentElement.closest('strong'))
+      .map(item => item.textContent);
+    expect(boldOf(text)).toEqual(inChat);
+  });
+
+  it.each(TEXTS)('loses only the signs: %j', text => {
+    const without = signs => signs.replace(/[*_]/g, '');
+    const shown = splitBold(text)
+      .map(piece => piece.text)
+      .join('');
+    expect(without(shown)).toBe(without(text));
+  });
+
+  it('leaves every other sign alone', () => {
+    const text =
+      '# a\n- b\n> c\n1. d *e* _f_ ~~g~~ `h` [i](j) ![k](l) <b>m</b> &amp; \\*n\\* https://o.test\n---\n    p';
+    expect(splitBold(text)).toEqual([{ text, isBold: false }]);
   });
 });

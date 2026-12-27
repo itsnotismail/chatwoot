@@ -5694,3 +5694,62 @@ describe('an order that takes long', () => {
     expect(card().text()).toContain(SLOW);
   });
 });
+
+describe('bold text', () => {
+  const PART = '[data-testid="suggestion-text"]';
+  const showText = (text, name = 'ready_reply', change = () => {}) =>
+    show(name, data => {
+      const { suggestion } = data;
+      suggestion.text = text;
+      suggestion.customer_gets.find(part => part.type === 'text').text = text;
+      change(suggestion);
+    });
+  const bold = () => wrapper.findAll(`${PART} strong`).map(item => item.text());
+
+  it('is bold, without the signs', async () => {
+    await showText('Your order:\n**Swaddle** × 1, __MVR 155__');
+    expect(bold()).toEqual(['Swaddle', 'MVR 155']);
+    expect(wrapper.find(PART).element.textContent).toBe(
+      'Your order:\nSwaddle × 1, MVR 155'
+    );
+  });
+
+  it('lets nothing else through: it stays text', async () => {
+    const text =
+      '<b>a</b> <img src=x onerror=alert(1)> [link](http://a.test) # b *c* `d`';
+    await showText(`${text} **<i>e</i>**`);
+    expect(wrapper.find(PART).element.textContent).toBe(`${text} <i>e</i>`);
+    expect(wrapper.findAll(`${PART} :is(b, i, a, em, code, h1, img)`)).toEqual(
+      []
+    );
+    expect(bold()).toEqual(['<i>e</i>']);
+  });
+
+  it('is typed with its signs in Edit', async () => {
+    await showText('We have **two** left.');
+    await click('Edit');
+    expect(input().element.value).toBe('We have **two** left.');
+  });
+
+  it('is bold in the words below a photo too', async () => {
+    await show('ready_reply_with_photo_and_buttons', data => {
+      const photo = data.suggestion.customer_gets.find(
+        part => part.type === 'photo'
+      );
+      photo.caption = 'This is the **blue** one.';
+    });
+    expect(card().text()).toContain('This is the blue one.');
+    expect(card().find('strong').text()).toBe('blue');
+  });
+
+  it('goes together with a piece that comes with the press', async () => {
+    await show('ready_order', data => {
+      const text = 'Your order **(order number)** is placed.';
+      data.suggestion.customer_gets.find(part => part.type === 'text').text =
+        text;
+    });
+    const number = wrapper.find(`${PART} strong`);
+    expect(number.text()).toBe('(order number)');
+    expect(number.classes()).toContain('bg-n-slate-4');
+  });
+});

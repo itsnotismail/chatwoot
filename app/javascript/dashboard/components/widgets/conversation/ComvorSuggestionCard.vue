@@ -19,6 +19,7 @@ import {
   isTextIn,
   joinTextParts,
   noticeLook,
+  splitBold,
   splitTokens,
 } from 'dashboard/helper/comvorSuggestionHelper';
 import {
@@ -271,17 +272,20 @@ const parts = computed(() => {
 });
 // The pieces of an order that do not exist before the press are marked. In the
 // AI's own words the same signs are only words.
-const piecesOf = part =>
-  splitTokens(
-    part.text,
-    isOrder.value && part.locked !== false ? drawn.value.order : null
-  ).map(({ text, isToken }) => ({
-    text,
-    look: [
-      'whitespace-pre-wrap',
-      isToken && 'rounded bg-n-slate-4 px-1 text-n-slate-11',
-    ],
-  }));
+const piecesOf = ({ text: whole, locked }) => {
+  const order = isOrder.value && locked !== false ? drawn.value.order : null;
+  return splitBold(whole).flatMap(({ text: piece, isBold }) =>
+    splitTokens(piece, order).map(({ text, isToken }) => ({
+      text,
+      isBold,
+      look: [
+        'whitespace-pre-wrap',
+        isBold && 'font-semibold',
+        isToken && 'rounded bg-n-slate-4 px-1 text-n-slate-11',
+      ],
+    }))
+  );
+};
 const totalText = computed(() =>
   hasOrder.value
     ? t('COMVOR_SUGGESTION.ORDER.TOTAL', {
@@ -1238,7 +1242,12 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                           v-for="(piece, at) in piecesOf(part)"
                           :key="at"
                         >
-                          <span :class="piece.look">{{ piece.text }}</span>
+                          <strong v-if="piece.isBold" :class="piece.look">{{
+                            piece.text
+                          }}</strong>
+                          <span v-else :class="piece.look">{{
+                            piece.text
+                          }}</span>
                         </template>
                       </div>
                       <div
@@ -1266,9 +1275,20 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                           dir="auto"
                           class="[overflow-wrap:anywhere]"
                         >
-                          <span class="whitespace-pre-wrap">{{
-                            part.caption
-                          }}</span>
+                          <template
+                            v-for="(piece, at) in piecesOf({
+                              text: part.caption,
+                              locked: false,
+                            })"
+                            :key="at"
+                          >
+                            <strong v-if="piece.isBold" :class="piece.look">{{
+                              piece.text
+                            }}</strong>
+                            <span v-else :class="piece.look">{{
+                              piece.text
+                            }}</span>
+                          </template>
                         </div>
                       </div>
                       <div

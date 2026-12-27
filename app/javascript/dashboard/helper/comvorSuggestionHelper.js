@@ -1,3 +1,5 @@
+import MarkdownIt from 'markdown-it';
+
 // Reads what comvor-api says about a suggestion. Contract:
 // docs/contracts/reply-suggestions.md in comvor-api.
 //
@@ -186,6 +188,30 @@ export const joinTextParts = parts =>
     }
     return [...joined, part];
   }, []);
+
+// Only the rule for bold and italics, the same as in the chat. It gives tokens
+// here, never HTML.
+const markdown = new MarkdownIt('zero').enable('emphasis');
+
+// Splits a text at what the chat draws bold. All other signs stay as they are.
+export const splitBold = text => {
+  const pieces = [];
+  const add = (piece, isBold) => {
+    const last = pieces.at(-1);
+    if (last?.isBold === isBold) last.text += piece;
+    else if (piece) pieces.push({ text: piece, isBold });
+  };
+  // Bold ends with its paragraph.
+  text.split(/(\n\s*\n)/).forEach(paragraph => {
+    let depth = 0;
+    markdown.parseInline(paragraph, {})[0].children.forEach(token => {
+      if (token.type === 'strong_open') depth += 1;
+      else if (token.type === 'strong_close') depth -= 1;
+      else add(token.content || token.markup, depth > 0);
+    });
+  });
+  return pieces;
+};
 
 // Splits the text of an order at the pieces that do not exist before the
 // press, so that the card can mark them.
