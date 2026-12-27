@@ -5626,10 +5626,10 @@ describe('an order that takes long', () => {
     expect(news()).toBe('Sent.');
   });
 
-  // comvor-api ends its card after seven to ten minutes.
-  it('is followed for twelve minutes, and not forever', async () => {
+  // comvor-api ends its card after eighteen minutes at the latest.
+  it('is followed for twenty minutes, and not forever', async () => {
     await place();
-    await pass(11.5 * 60000);
+    await pass(19.5 * 60000);
     expect(view()).toBe('placing');
     expect(card().text()).toContain(SLOW);
     await pass(60000);
@@ -5699,19 +5699,19 @@ describe('an order that takes long', () => {
       expect(wrapper.text()).not.toContain("We can't tell");
     };
 
-    it.each([3, 9, 11])('says that it was sent, after %s', async minutes => {
+    it.each([3, 9, 19])('says that it was sent, after %s', async minutes => {
       await leaveUntilItEnds(minutes, 'none');
       expect(view()).toBe('none');
       expect(news()).toBe('Sent.');
     });
 
-    it.each([3, 9])('has the card again, after %s', async minutes => {
+    it.each([3, 18])('has the card again, after %s', async minutes => {
       await leaveUntilItEnds(minutes, 'ready_order');
       expect(view()).toBe('card');
       expect(labels()).toContain('Send and place order');
     });
 
-    it.each([3, 9])('has what comvor-api says, after %s', async minutes => {
+    it.each([3, 18])('has what comvor-api says, after %s', async minutes => {
       await leaveUntilItEnds(minutes, 'notice_action_failed', data => {
         data.notice.suggestion_id = 41;
       });

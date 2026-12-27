@@ -28,9 +28,9 @@ const SECOND = 1000;
 // How long a press is followed. After a longer gap its outcome is not known:
 // a refusal is only reported for a while.
 const PRESS_FOR = 90 * SECOND;
-// An order is placed in that time, or comvor-api ends its card after seven to ten
-// minutes and says what it knows.
-const ORDER_FOR = 12 * 60 * SECOND;
+// An order is placed in that time, or comvor-api ends its card and says what it
+// knows: mostly after seven to ten minutes, at the latest after about eighteen.
+const ORDER_FOR = 20 * 60 * SECOND;
 const WRITING_FOR = 150 * SECOND;
 // comvor-api says itself when to stop asking for a suggestion that is late. This
 // is for when it does not answer.
