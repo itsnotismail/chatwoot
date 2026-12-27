@@ -4233,3 +4233,98 @@ describe('the words beside an order', () => {
     expect(input().element.value).toBe('My own words');
   });
 });
+
+describe('what a person scrolled to', () => {
+  const body = () => wrapper.find('.overflow-y-auto').element;
+  const scroll = () => {
+    body().scrollTop = 120;
+  };
+  const answerWith = (name, id) =>
+    reading(name, data => {
+      data.suggestion.id = id;
+    });
+
+  it('is left for a new order that takes the place of the old one', async () => {
+    await show('ready_order_with_words');
+    scroll();
+    const { element } = wrapper.find('.overflow-y-auto');
+    answerWith('ready_order_with_words', 42);
+    newMessage(chatId);
+    await settled();
+    expect(view()).toBe('card');
+    expect(body()).toBe(element);
+    expect(body().scrollTop).toBe(0);
+  });
+
+  it('is left after Edit and Cancel', async () => {
+    await show('ready_order_with_words');
+    await click('Edit');
+    await settled();
+    scroll();
+    await click('Cancel');
+    expect(view()).toBe('card');
+    expect(body().scrollTop).toBe(0);
+  });
+
+  it('stays while the same card changes', async () => {
+    await show('ready_order_summary');
+    scroll();
+    reading('ready_order_summary', data => {
+      data.suggestion.based_on = 'something else';
+    });
+    newMessage(chatId);
+    await settled();
+    expect(body().scrollTop).toBe(120);
+
+    reading('sending_order_summary');
+    await click('Send');
+    await pass(2000);
+    expect(labels()).toContain('Sending…');
+    expect(body().scrollTop).toBe(120);
+  });
+
+  it('stays in Edit, also when the next suggestion comes', async () => {
+    await show('ready_order_with_words');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    scroll();
+    answerWith('ready_order_with_words', 42);
+    newMessage(chatId);
+    await settled();
+    expect(view()).toBe('edit');
+    expect(body().scrollTop).toBe(120);
+
+    await click('See new suggestion');
+    await settled();
+    expect(view()).toBe('card');
+    expect(body().scrollTop).toBe(0);
+  });
+
+  it('stays in the note form, and is left for the card behind it', async () => {
+    await show('ready_reply');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    reading('none');
+    await click('Send');
+    await pass(3000);
+    comvorSuggestions.press.mockResolvedValue({
+      data: fixture('reason_note_draft'),
+    });
+    await click('Missing info');
+    await settled();
+    await click('Review and save');
+    await settled();
+    scroll();
+    answerWith('ready_order_with_words', 42);
+    newMessage(chatId);
+    await settled();
+    expect(view()).toBe('form');
+    expect(body().scrollTop).toBe(120);
+
+    await click('Cancel');
+    expect(view()).toBe('card');
+    expect(body().scrollTop).toBe(0);
+  });
+});

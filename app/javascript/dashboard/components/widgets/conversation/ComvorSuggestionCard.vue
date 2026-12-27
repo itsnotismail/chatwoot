@@ -630,6 +630,11 @@ watch(
     const hadFocus = root.value?.contains(document.activeElement);
     await nextTick();
     if (!root.value) return;
+    // Something else starts at its top, where an order card says what the
+    // customer wrote after the yes. Not under the hands of a person who types.
+    if (body.value && !['edit', 'form'].includes(name)) {
+      body.value.scrollTop = 0;
+    }
     if (target) {
       FOCUS_ON[target]();
     } else if (hadFocus && !root.value.contains(document.activeElement)) {
