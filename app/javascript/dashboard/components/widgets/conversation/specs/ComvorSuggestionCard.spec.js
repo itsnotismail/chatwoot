@@ -155,7 +155,36 @@ const setTab = async state => {
   await flushPromises();
 };
 
+// jsdom has no layout: everything is in view, unless a test says otherwise.
+let isInView;
+let lookers;
+class Looker {
+  constructor(callback) {
+    this.callback = callback;
+  }
+
+  look() {
+    if (this.element)
+      this.callback([
+        { target: this.element, intersectionRatio: isInView ? 1 : 0.4 },
+      ]);
+  }
+
+  observe(element) {
+    this.element = element;
+    lookers.add(this);
+    this.look();
+  }
+
+  disconnect() {
+    lookers.delete(this);
+  }
+}
+
 beforeEach(() => {
+  isInView = true;
+  lookers = new Set();
+  vi.stubGlobal('IntersectionObserver', Looker);
   vi.useFakeTimers();
   localStorage.clear();
   nextId += 10;
@@ -191,6 +220,7 @@ afterEach(() => {
   emitter.off(BUS_EVENTS.INSERT_INTO_NORMAL_EDITOR, replyBox);
   wrapper?.unmount();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -4326,5 +4356,186 @@ describe('what a person scrolled to', () => {
     await click('Cancel');
     expect(view()).toBe('card');
     expect(body().scrollTop).toBe(0);
+  });
+});
+
+describe('an order whose line about the yes ends out of view', () => {
+  const PLACE = 'Send and place order';
+  const SAID_YES = fixture('ready_order_with_words').suggestion.said_yes;
+  let scrolledTo;
+  // What the browser does when the end comes into view, or leaves it.
+  const bring = isSeen => {
+    isInView = isSeen;
+    lookers.forEach(looker => looker.look());
+  };
+  const showNext = async (id, change = () => {}) => {
+    reading('ready_order_with_words', data => {
+      data.suggestion.id = id;
+      change(data.suggestion);
+    });
+    newMessage(chatId);
+    await settled();
+  };
+  const expectHeld = async (count = 0) => {
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(count);
+    expect(scrolledTo).toHaveLength(1);
+    expect(wrapper.find('[data-testid="suggestion-said-yes"]').element).toBe(
+      scrolledTo[0].parentElement
+    );
+    scrolledTo = [];
+  };
+
+  beforeEach(() => {
+    isInView = false;
+    scrolledTo = [];
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      scrolledTo.push(this);
+      bring(true);
+    };
+  });
+  afterEach(() => {
+    delete Element.prototype.scrollIntoView;
+  });
+
+  it('is sent by the second press, the first one goes to the end', async () => {
+    await show('ready_order_with_words');
+    await expectHeld();
+    expect(button(PLACE).attributes('aria-disabled')).toBe('true');
+    expect(button(PLACE).element.disabled).toBe(false);
+    // A double click is one press.
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(0);
+
+    await settled();
+    expect(button(PLACE).attributes('aria-disabled')).toBe('false');
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it('is read out by the first press, and the focus stays on the button', async () => {
+    await show('ready_order_with_words');
+    button(PLACE).element.focus();
+    await expectHeld();
+    expect(news()).toBe(SAID_YES);
+    expect(document.activeElement).toBe(button(PLACE).element);
+    await settled();
+    await click(PLACE);
+    expect(news()).toBe('Placing the order…');
+  });
+
+  it('is sent by one press once the end was in view, also when it left again', async () => {
+    await show('ready_order_with_words');
+    bring(true);
+    bring(false);
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it('starts again with a new suggestion, not with a change of the same', async () => {
+    await show('ready_order_with_words');
+    bring(true);
+    bring(false);
+    await showNext(42);
+    await expectHeld();
+
+    bring(false);
+    await showNext(42, suggestion => {
+      suggestion.based_on = 'something else';
+    });
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it('counts for Edit as well, and holds there too', async () => {
+    await show('ready_order_with_words');
+    await click('Edit');
+    await settled();
+    await input().setValue('My own words');
+    await expectHeld();
+    expect(view()).toBe('edit');
+    expect(input().element.value).toBe('My own words');
+    await settled();
+    await click(PLACE);
+    expect(presses('send')).toEqual([
+      [chatId, 41, 'send', { text: 'My own words' }],
+    ]);
+    wrapper.unmount();
+
+    comvorSuggestions.press.mockClear();
+    store.commit('select', otherChatId);
+    await show('ready_order_with_words');
+    bring(true);
+    bring(false);
+    await click('Edit');
+    await settled();
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it('looks again for a new suggestion that ends in view as well', async () => {
+    await show('ready_order_with_words');
+    bring(true);
+    await showNext(42);
+    await click(PLACE);
+    expect(presses('send')).toEqual([[chatId, 42, 'send', {}]]);
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it('does not count a late report about the line before', async () => {
+    await show('ready_order_with_words');
+    const [{ callback, element }] = [...lookers];
+    await showNext(42);
+    callback([{ target: element, intersectionRatio: 1 }]);
+    await expectHeld();
+  });
+
+  it('can be sent when the end cannot be brought into view', async () => {
+    await show('ready_order_with_words');
+    Element.prototype.scrollIntoView = () => {};
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(0);
+    await settled();
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it('shows all of it that fits, also from further down', async () => {
+    await show('ready_order_with_words');
+    await click('Edit');
+    await settled();
+    const body = wrapper.find('.overflow-y-auto').element;
+    body.scrollTop = 120;
+    let from;
+    Element.prototype.scrollIntoView = () => {
+      from = body.scrollTop;
+    };
+    await click(PLACE);
+    expect(from).toBe(0);
+  });
+
+  it.each([
+    ['an order without it', 'ready_order_with_words', PLACE],
+    ['an order summary', 'ready_order_summary', 'Send'],
+    ['a reply', 'ready_reply', 'Send'],
+  ])('changes nothing for %s', async (_, name, label) => {
+    await show(name, ({ suggestion }) => {
+      delete suggestion.said_yes;
+    });
+    await click(label);
+    expect(presses('send')).toHaveLength(1);
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it('does not go there for a press that could not be sent anyway', async () => {
+    await show('ready_order_with_words');
+    comvorSuggestions.read.mockReturnValue(later().wait);
+    newMessage(chatId);
+    await settled();
+    await click(PLACE);
+    expect(scrolledTo).toEqual([]);
+    expect(presses('send')).toHaveLength(0);
   });
 });

@@ -756,6 +756,13 @@ export function useComvorSuggestion({
     { immediate: true, flush: 'sync' }
   );
 
+  // As for a new card: the buttons wait until a person can have read what came
+  // into view.
+  const hold = () => {
+    isNewCard.value = true;
+    settle(SETTLE_NEW_CARD);
+  };
+
   // --- what a person can press ---
 
   const canSend = computed(
@@ -951,6 +958,7 @@ export function useComvorSuggestion({
     isEditLive,
     isSettling,
     settle,
+    hold,
     isNewCard,
     sentCount,
     canSend,

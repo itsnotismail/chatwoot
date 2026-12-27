@@ -104,6 +104,7 @@ const {
   isEditLive,
   isSettling,
   settle,
+  hold,
   isNewCard,
   sentCount,
   canSend,
@@ -667,6 +668,45 @@ const announce = async text => {
   announcement.value = text;
 };
 
+// The customer's newest words stand at the end of the line about the yes. An
+// order goes with one press only if that end was in view for this suggestion.
+// Otherwise the first press goes there and reads the line out, for people who
+// cannot see it, and the second one sends.
+const endOfYes = ref(null);
+const endSeenOf = ref(null);
+const endObserver = new IntersectionObserver(
+  entries => {
+    const { target, intersectionRatio } = entries.at(-1);
+    if (target === endOfYes.value && intersectionRatio > 0.9) {
+      endSeenOf.value = drawn.value?.id;
+    }
+  },
+  { threshold: [0, 0.91, 1] }
+);
+watch(
+  endOfYes,
+  element => {
+    endObserver.disconnect();
+    if (element) endObserver.observe(element);
+  },
+  { flush: 'post' }
+);
+onBeforeUnmount(() => endObserver.disconnect());
+const sendWhenRead = () => {
+  if (isSettling.value || !canSend.value) return;
+  const { id } = drawn.value;
+  if (!saidYes.value || endSeenOf.value === id) {
+    send();
+    return;
+  }
+  endSeenOf.value = id;
+  // From the top, so that as much of the line as fits stands above its end.
+  body.value.scrollTop = 0;
+  endOfYes.value.scrollIntoView({ block: 'nearest' });
+  hold();
+  announce(saidYes.value);
+};
+
 // One short sentence when something is new or decided. "Writing" is not said:
 // it follows every message of the customer.
 const news = computed(() => {
@@ -1019,11 +1059,18 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                      person decides whether to place the order -->
                 <div
                   v-if="isOrder"
+                  :key="drawn.id"
                   dir="auto"
-                  class="[overflow-wrap:anywhere]"
+                  class="relative [overflow-wrap:anywhere]"
                   data-testid="suggestion-said-yes"
                 >
                   {{ saidYes || t('COMVOR_SUGGESTION.ORDER.SAID_YES') }}
+                  <!-- The last line, and a little below it: the shadow at the
+                       edge does not cover the words then -->
+                  <span
+                    ref="endOfYes"
+                    class="pointer-events-none absolute inset-x-0 -bottom-2 h-7"
+                  />
                 </div>
                 <div
                   class="grid grid-cols-1 gap-2"
@@ -1312,7 +1359,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
               :aria-disabled="!canSend || isNewCard"
               :class="MAIN"
               data-testid="suggestion-send"
-              @click="send"
+              @click="sendWhenRead"
             />
           </template>
         </div>
