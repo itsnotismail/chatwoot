@@ -5504,3 +5504,91 @@ describe('what became of a press, beside what came after it', () => {
     });
   });
 });
+
+describe('a customer who answers with a button', () => {
+  const OPTIONS = [{ title: 'Confirm order', value: 'confirm' }];
+  const question = (id, submitted) => ({
+    ...message(OUTGOING, id),
+    content_type: 'input_select',
+    content_attributes: { items: OPTIONS, submitted_values: submitted },
+  });
+  const put = messages => store.commit('chat', { id: chatId, messages });
+  // As Chatwoot does: the message with the buttons is replaced, and nothing else
+  // of the chat changes.
+  const tap = id =>
+    put(
+      store.state.chats[chatId].messages.map(item =>
+        item.id === id ? question(id, OPTIONS) : item
+      )
+    );
+  const showAsked = async (name = 'none') => {
+    put([message(), question(5001)]);
+    await show(name);
+    await pass(60000);
+  };
+
+  it('is seen: the card is read again, without a new message', async () => {
+    await showAsked();
+    reading('ready_order');
+    tap(5001);
+    await settled();
+    expect(view()).toBe('card');
+    expect(labels()).toContain('Send and place order');
+  });
+
+  // Chatwoot tells the browser first. comvor-api cannot say that it has not
+  // heard of a tap yet, as it does for a message.
+  it('is asked about for 15 seconds, until comvor-api knows of it', async () => {
+    await showAsked();
+    const before = reads();
+    tap(5001);
+    await pass(0);
+    expect(reads()).toBe(before);
+    await settled();
+    expect(reads()).toBe(before + 1);
+    await pass(3000);
+    expect(reads()).toBe(before + 2);
+    reading('writing');
+    await pass(3000);
+    expect(view()).toBe('writing');
+    reading('ready_order');
+    await pass(2000);
+    expect(view()).toBe('card');
+  });
+
+  it('is not asked about for longer', async () => {
+    await showAsked();
+    const before = reads();
+    tap(5001);
+    await pass(10 * 60000);
+    expect(reads() - before).toBeLessThanOrEqual(6);
+  });
+
+  it('counts once: an old answer in the history is no news', async () => {
+    put([message(INCOMING, 6000)]);
+    await show('none');
+    const before = reads();
+    put([question(5001, OPTIONS), message(INCOMING, 6000)]);
+    await pass(60000);
+    expect(reads()).toBe(before);
+  });
+
+  it('is not mixed up with a question that is only sent', async () => {
+    put([message(INCOMING, 6000)]);
+    await show('none');
+    const before = reads();
+    put([message(INCOMING, 6000), question(6001)]);
+    await pass(60000);
+    expect(reads()).toBe(before + 1);
+  });
+
+  it('is not asked about in another chat', async () => {
+    await showAsked();
+    tap(5001);
+    store.commit('select', otherChatId);
+    await settled();
+    const before = reads();
+    await pass(60000);
+    expect(reads()).toBe(before);
+  });
+});

@@ -33,6 +33,9 @@ const WRITING_FOR = 150 * SECOND;
 // is for when it does not answer.
 const LATE_FOR = 10 * 60 * SECOND;
 const PRESS_POLL = 2 * SECOND;
+// Chatwoot tells the browser about a tap on a button before it tells
+// comvor-api, which cannot say that one is missing. So it is asked a few times.
+const TAP_TAKES = 15 * SECOND;
 const RETRY_AFTER = 3 * SECOND;
 // When the first read of an opened chat fails: about 3 and 10 seconds later.
 const OPENING_RETRIES = [3 * SECOND, 7 * SECOND];
@@ -100,6 +103,7 @@ const newSession = (accountId, conversationId) =>
     readUpToReplies: 0,
     // Own replies that were accepted from this browser, or that arrived late.
     replies: 0,
+    tappedAt: 0, // when the customer last answered with a button
     failure: '', // UNREACHABLE, TOO_MANY, BROKEN
     isExpired: false, // asked for as long as it makes sense
     misses: 0,
@@ -228,7 +232,8 @@ const forgetIfDone = session => {
  *   when there is nothing to show a card for), lastMessageId, newestMessageId
  *   (the customer's), newestOfAllId (anybody's), newestReplyId (this person's, to
  *   the customer), isLastMine (the last message is such a reply),
- *   isReplyOnItsWay (from this browser), updatedAt
+ *   isReplyOnItsWay (from this browser), openQuestions (the ids of the messages
+ *   that wait for a tap or a form), updatedAt
  */
 export function useComvorSuggestion({
   accountId,
@@ -240,6 +245,7 @@ export function useComvorSuggestion({
   newestReplyId,
   isLastMine,
   isReplyOnItsWay,
+  openQuestions,
   updatedAt,
 }) {
   const session = ref(null);
@@ -432,7 +438,8 @@ export function useComvorSuggestion({
     const delay =
       (theirs.misses && RETRY_AFTER) ||
       (theirs.press && PRESS_POLL) ||
-      theirs.card?.pollAfterMs;
+      theirs.card?.pollAfterMs ||
+      (Date.now() - theirs.tappedAt < TAP_TAKES && RETRY_AFTER);
     if (!delay) {
       polledFor = '';
       return;
@@ -693,10 +700,18 @@ export function useComvorSuggestion({
       () => unref(newestMessageId),
       () => unref(isReplyOnItsWay),
       () => unref(updatedAt),
+      () => unref(openQuestions).join(),
     ],
     (
-      [chat, last, newest, isOnItsWay, updated],
-      [previousChat, previousLast, previousNewest, wasOnItsWay, wasUpdated] = []
+      [chat, last, newest, isOnItsWay, updated, open],
+      [
+        previousChat,
+        previousLast,
+        previousNewest,
+        wasOnItsWay,
+        wasUpdated,
+        wasOpen,
+      ] = []
     ) => {
       if (chat !== previousChat) {
         leave(session.value);
@@ -716,12 +731,17 @@ export function useComvorSuggestion({
         isReplied ||
         (newest !== previousNewest && isBehind(theirs)) ||
         (last !== previousLast && isReplyNews(theirs));
-      if (isNews) {
+      // The customer answered with a button, and the chat has no new message.
+      const stillOpen = open.split(',');
+      const isTapped =
+        !!wasOpen && wasOpen.split(',').some(id => !stillOpen.includes(id));
+      if (isTapped) theirs.tappedAt = Date.now();
+      if (isNews || isTapped) {
         theirs.misses = 0;
         polledFor = '';
       }
       if (isNews || last !== previousLast) read();
-      else if (updated !== wasUpdated) readSoon();
+      else if (isTapped || updated !== wasUpdated) readSoon();
     },
     { immediate: true }
   );

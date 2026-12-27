@@ -93,6 +93,18 @@ const isReplyOnItsWay = computed(() =>
   )
 );
 
+// The messages with buttons, or a form, that the customer did not answer yet. An
+// answer changes only that message.
+const openQuestions = computed(() =>
+  messages.value
+    .filter(
+      ({ content_type: type, content_attributes: attributes }) =>
+        ['input_select', 'form'].includes(type) &&
+        !attributes?.submitted_values?.length
+    )
+    .map(message => message.id)
+);
+
 const {
   view,
   session,
@@ -132,6 +144,7 @@ const {
   newestReplyId,
   isLastMine: computed(() => !!lastMessage.value && isMine(lastMessage.value)),
   isReplyOnItsWay,
+  openQuestions,
   updatedAt: computed(() => currentChat.value.updated_at),
 });
 
