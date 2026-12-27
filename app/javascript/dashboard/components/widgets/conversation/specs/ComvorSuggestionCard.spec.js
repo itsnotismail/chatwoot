@@ -5615,7 +5615,6 @@ describe('an order that takes long', () => {
     expect(labels()).toEqual([]);
   });
 
-  // comvor-api ends the card after about seven minutes.
   it('says so until the card ends, and is followed that long', async () => {
     await place();
     await pass(7 * 60000);
@@ -5627,9 +5626,13 @@ describe('an order that takes long', () => {
     expect(news()).toBe('Sent.');
   });
 
-  it('does not wait forever', async () => {
+  // comvor-api ends its card after seven to ten minutes.
+  it('is followed for twelve minutes, and not forever', async () => {
     await place();
-    await pass(11 * 60000);
+    await pass(11.5 * 60000);
+    expect(view()).toBe('placing');
+    expect(card().text()).toContain(SLOW);
+    await pass(60000);
     expect(view()).toBe('failed');
     expect(card().text()).not.toContain(SLOW);
   });
@@ -5681,6 +5684,42 @@ describe('an order that takes long', () => {
     expect(card().text()).toBe(PLACING);
     await pass(31000);
     expect(card().text()).toContain(SLOW);
+  });
+
+  describe('in a chat that was left meanwhile', () => {
+    // It ends after the given minutes, while another chat is open.
+    const leaveUntilItEnds = async (minutes, name, edit) => {
+      await place();
+      store.commit('select', otherChatId);
+      await pass(minutes * 60000);
+      reading(name, edit);
+      await pass(30 * 1000);
+      store.commit('select', chatId);
+      await settled();
+      expect(wrapper.text()).not.toContain("We can't tell");
+    };
+
+    it.each([3, 9, 11])('says that it was sent, after %s', async minutes => {
+      await leaveUntilItEnds(minutes, 'none');
+      expect(view()).toBe('none');
+      expect(news()).toBe('Sent.');
+    });
+
+    it.each([3, 9])('has the card again, after %s', async minutes => {
+      await leaveUntilItEnds(minutes, 'ready_order');
+      expect(view()).toBe('card');
+      expect(labels()).toContain('Send and place order');
+    });
+
+    it.each([3, 9])('has what comvor-api says, after %s', async minutes => {
+      await leaveUntilItEnds(minutes, 'notice_action_failed', data => {
+        data.notice.suggestion_id = 41;
+      });
+      expect(view()).toBe('notice');
+      expect(card().text()).toContain(
+        fixture('notice_action_failed').notice.message
+      );
+    });
   });
 
   it('works when the storage is full', async () => {

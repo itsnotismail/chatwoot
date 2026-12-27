@@ -28,6 +28,9 @@ const SECOND = 1000;
 // How long a press is followed. After a longer gap its outcome is not known:
 // a refusal is only reported for a while.
 const PRESS_FOR = 90 * SECOND;
+// An order is placed in that time, or comvor-api ends its card after seven to ten
+// minutes and says what it knows.
+const ORDER_FOR = 12 * 60 * SECOND;
 const WRITING_FOR = 150 * SECOND;
 // comvor-api says itself when to stop asking for a suggestion that is late. This
 // is for when it does not answer.
@@ -69,6 +72,8 @@ const LINE_FOR = 24 * 60 * 60 * SECOND;
 // that is still on its way, and text a person typed, are there again after
 // they looked at another chat. Every answer goes to the chat that asked.
 const sessions = new Map();
+
+const followFor = ({ kind } = {}) => (kind === 'order' ? ORDER_FOR : PRESS_FOR);
 
 // Which accounts had an answer since the page was loaded.
 const answeredAccounts = new Set();
@@ -372,7 +377,8 @@ export function useComvorSuggestion({
   const tellSent = theirs => {
     const { sent } = theirs;
     theirs.sent = null;
-    if (Date.now() - sent.pressedAt > LATE_FOR) return;
+    if (Date.now() - sent.pressedAt > Math.max(LATE_FOR, followFor(sent)))
+      return;
     if (sent.isCorrected) ask(theirs, { ...sent, isSent: true });
     sentCount.value += 1;
   };
@@ -481,9 +487,8 @@ export function useComvorSuggestion({
       polledSince = Date.now();
     }
 
-    const isOrder = (theirs.press || suggestion)?.kind === 'order';
     const pollFor =
-      (sendingId && (isOrder ? LATE_FOR : PRESS_FOR)) ||
+      (sendingId && followFor(theirs.press || suggestion)) ||
       (state === 'none' && Infinity) ||
       WRITING_FOR;
     if (Date.now() - polledSince + delay > pollFor) {
@@ -501,7 +506,10 @@ export function useComvorSuggestion({
     const { press } = theirs;
     // After a log-out it belongs to someone who is gone.
     if (sessions.get(keyOf(theirs)) !== theirs || theirs.busy) return;
-    if (!press || Date.now() + PRESS_POLL - press.pressedAt > PRESS_FOR) {
+    if (
+      !press ||
+      Date.now() + PRESS_POLL - press.pressedAt > followFor(press)
+    ) {
       forgetIfDone(theirs);
       return;
     }
