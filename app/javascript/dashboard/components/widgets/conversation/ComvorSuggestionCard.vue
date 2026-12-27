@@ -88,6 +88,13 @@ const isMine = message =>
   message.sender?.id === currentUserId.value &&
   message.sender.type !== 'agent_bot';
 const newestReplyId = computed(() => newestIdOf(isMine));
+// A suggestion that a colleague sent. The id can be text.
+const newestOfOthersId = computed(() =>
+  newestIdOf(message => {
+    const by = Number(message.content_attributes?.approved_by_user_id);
+    return !!by && by !== currentUserId.value;
+  })
+);
 const isReplyOnItsWay = computed(() =>
   messages.value.some(
     message => isReply(message) && message.status === MESSAGE_STATUS.PROGRESS
@@ -145,6 +152,7 @@ const {
   newestOfAllId: computed(() => newestIdOf(() => true)),
   newestReplyId,
   isLastMine: computed(() => !!lastMessage.value && isMine(lastMessage.value)),
+  newestOfOthersId,
   isReplyOnItsWay,
   openQuestions,
   updatedAt: computed(() => currentChat.value.updated_at),

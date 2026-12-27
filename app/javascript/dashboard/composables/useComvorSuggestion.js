@@ -31,6 +31,10 @@ const PRESS_FOR = 90 * SECOND;
 // An order is placed in that time, or comvor-api ends its card and says what it
 // knows: mostly after seven to ten minutes, at the latest after about eighteen.
 const ORDER_FOR = 20 * 60 * SECOND;
+// How old the last look at a press may be to say that it was sent. comvor-api
+// names a refusal for ten minutes. A reply is not worth the risk: it stands in
+// the chat, or a person writes it again.
+const ORDER_SEEN_FOR = 9 * 60 * SECOND;
 const WRITING_FOR = 150 * SECOND;
 // comvor-api says itself when to stop asking for a suggestion that is late. This
 // is for when it does not answer.
@@ -42,6 +46,8 @@ const SLOW_AFTER = 60 * SECOND;
 // comvor-api, which cannot say that one is missing. So it is asked a few times.
 const TAP_TAKES = 15 * SECOND;
 const RETRY_AFTER = 3 * SECOND;
+// An order is asked about until it ends, each time after a longer wait.
+const RETRY_AT_MOST = 15 * SECOND;
 // When the first read of an opened chat fails: about 3 and 10 seconds later.
 const OPENING_RETRIES = [3 * SECOND, 7 * SECOND];
 // A changed chat is read this much later. One message of a customer changes the
@@ -74,6 +80,13 @@ const LINE_FOR = 24 * 60 * 60 * SECOND;
 const sessions = new Map();
 
 const followFor = ({ kind } = {}) => (kind === 'order' ? ORDER_FOR : PRESS_FOR);
+const seenFor = ({ kind }) => (kind === 'order' ? ORDER_SEEN_FOR : PRESS_FOR);
+// comvor-api has an order and did not say yet what it came to: of this person,
+// or of a colleague. Until then nobody should place it by hand.
+const isOrdering = ({ press, card }) =>
+  press
+    ? press.isAccepted && press.kind === 'order'
+    : card?.state === 'sending' && card.suggestion.kind === 'order';
 
 // Which accounts had an answer since the page was loaded.
 const answeredAccounts = new Set();
@@ -260,6 +273,7 @@ const forgetIfDone = session => {
  *   when there is nothing to show a card for), lastMessageId, newestMessageId
  *   (the customer's), newestOfAllId (anybody's), newestReplyId (this person's, to
  *   the customer), isLastMine (the last message is such a reply),
+ *   newestOfOthersId (a suggestion that a colleague sent),
  *   isReplyOnItsWay (from this browser), openQuestions (the ids of the messages
  *   that wait for a tap or a form), updatedAt
  */
@@ -272,6 +286,7 @@ export function useComvorSuggestion({
   newestOfAllId,
   newestReplyId,
   isLastMine,
+  newestOfOthersId,
   isReplyOnItsWay,
   openQuestions,
   updatedAt,
@@ -383,6 +398,17 @@ export function useComvorSuggestion({
     sentCount.value += 1;
   };
 
+  // comvor-api names only the last press that ended.
+  const isNewerEnded = (theirs, press, { refusedId }) =>
+    !!refusedId ||
+    (isCurrent(theirs) && unref(newestOfOthersId) > press.othersUpTo);
+  // Whether a refusal since the last look would still be known.
+  const isFollowed = (theirs, press, card) => {
+    const unseenFor = Date.now() - press.seenAt;
+    if (unseenFor <= PRESS_FOR) return true;
+    return unseenFor <= seenFor(press) && !isNewerEnded(theirs, press, card);
+  };
+
   const settlePress = (theirs, card, askedAt) => {
     const { press } = theirs;
     if (!press) return;
@@ -402,7 +428,7 @@ export function useComvorSuggestion({
     } else if (
       card.isUnknown ||
       !press.isAccepted ||
-      Date.now() - press.seenAt > PRESS_FOR
+      !isFollowed(theirs, press, card)
     ) {
       endUnsure(theirs, press);
     } else {
@@ -466,8 +492,11 @@ export function useComvorSuggestion({
     stopPolling();
     if (isResting(theirs) || theirs.busy) return;
 
+    const retryAfter = isOrdering(theirs)
+      ? Math.min(theirs.misses * RETRY_AFTER, RETRY_AT_MOST)
+      : RETRY_AFTER;
     const delay =
-      (theirs.misses && RETRY_AFTER) ||
+      (theirs.misses && retryAfter) ||
       (theirs.press && PRESS_POLL) ||
       theirs.card?.pollAfterMs ||
       (Date.now() - theirs.tappedAt < TAP_TAKES && RETRY_AFTER);
@@ -546,10 +575,12 @@ export function useComvorSuggestion({
   // someone wrote, it is read when that ends.
   const waitForPause = (theirs, { until, failure }) => {
     const isNews = isOutdated(theirs);
-    if (isNews || !theirs.isLoaded) theirs.isOverdue = true;
+    const isDue = isNews || isOrdering(theirs);
+    if (isDue || !theirs.isLoaded) theirs.isOverdue = true;
     if (theirs.isOverdue) readLater(theirs, until - Date.now());
     theirs.isLoaded = true; // what was kept here may show
     theirs.readAgain = false;
+    if (isOrdering(theirs)) return;
     // Neither "Sending" for minutes, nor a Send that is off without a reason.
     if (theirs.press || (isNews && theirs.card?.state === 'ready')) {
       theirs.failure = failure;
@@ -566,8 +597,16 @@ export function useComvorSuggestion({
       return;
     }
 
-    const isShowing = isShowingSomething(theirs);
     const pause = pauseOf(theirs);
+    // "Please don't place the order yourself" stays until the order ended.
+    if (isOrdering(theirs)) {
+      theirs.misses += 1;
+      if (pause) waitForPause(theirs, pause);
+      else schedule(theirs);
+      return;
+    }
+
+    const isShowing = isShowingSomething(theirs);
     if (pause) {
       theirs.isLoaded = true;
       if (isShowing) theirs.failure = pause.failure;
@@ -967,6 +1006,7 @@ export function useComvorSuggestion({
       // When comvor-api was last asked and still working on it. Not when that was
       // answered: the computer can sleep in between.
       seenAt: pressedAt,
+      othersUpTo: unref(newestOfOthersId),
     };
     theirs.busy = 'send';
     theirs.reading = null;

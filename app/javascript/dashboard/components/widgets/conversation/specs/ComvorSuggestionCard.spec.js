@@ -23,6 +23,12 @@ const fixture = name =>
 const failure = (status, data) =>
   Object.assign(new Error('failed'), { response: { status, data } });
 
+const askToWait = seconds => {
+  const error = failure(429, {});
+  error.response.headers = { 'retry-after': String(seconds) };
+  return error;
+};
+
 const later = () => {
   const promise = {};
   promise.wait = new Promise((resolve, reject) => {
@@ -5684,6 +5690,166 @@ describe('an order that takes long', () => {
     expect(card().text()).toBe(PLACING);
     await pass(31000);
     expect(card().text()).toContain(SLOW);
+  });
+
+  describe('while the connection is lost', () => {
+    const lost = status =>
+      status ? failure(status, {}) : new Error('Network Error');
+
+    it.each([
+      ['of this person', 'ready_order', undefined],
+      ['of a colleague', 'sending_order', undefined],
+      ['of this person, 503', 'ready_order', 503],
+      ['of a colleague, 403', 'sending_order', 403],
+    ])('keeps its warning: %s', async (_, name, status) => {
+      if (name === 'ready_order') await place();
+      else await show(name);
+      await pass(61000);
+      comvorSuggestions.read.mockRejectedValue(lost(status));
+      await pass(5 * 60000);
+      expect(view()).toBe('placing');
+      expect(card().text()).toContain(SLOW);
+      expect(labels()).toEqual([]);
+      reading('none');
+      await pass(16000);
+      expect(view()).toBe('none');
+    });
+
+    it('asks less often, and as before once it is back', async () => {
+      await place();
+      await pass(10000);
+      comvorSuggestions.read.mockRejectedValue(lost());
+      await pass(60000);
+      let before = reads();
+      await pass(60000);
+      expect(reads() - before).toBe(4);
+      reading('sending_order');
+      await pass(16000);
+      before = reads();
+      await pass(10000);
+      expect(reads() - before).toBe(5);
+    });
+
+    it.each([false, true])(
+      'waits as long as comvor-api asks for, with a new message: %s',
+      async isNews => {
+        await place();
+        await pass(61000);
+        comvorSuggestions.read.mockRejectedValue(askToWait(120));
+        await pass(2000);
+        const before = reads();
+        if (isNews) newMessage(chatId);
+        await pass(100000);
+        expect(reads()).toBe(before);
+        expect(card().text()).toContain(SLOW);
+        reading('none');
+        await pass(21000);
+        expect(view()).toBe('none');
+        expect(news()).toBe('Sent.');
+      }
+    );
+
+    it('leaves it to the person when the press itself was lost', async () => {
+      comvorSuggestions.press.mockRejectedValueOnce(lost());
+      await show('ready_order');
+      comvorSuggestions.read.mockRejectedValue(lost());
+      await click('Send and place order');
+      await click('Try again');
+      await pass(10000);
+      const before = reads();
+      await pass(5 * 60000);
+      expect(reads()).toBe(before);
+      expect(labels()).toEqual(['Try again']);
+    });
+
+    it('is not followed forever', async () => {
+      await place();
+      comvorSuggestions.read.mockRejectedValue(lost());
+      await pass(19 * 60000);
+      expect(view()).toBe('placing');
+      await pass(90000);
+      expect(view()).toBe('failed');
+      expect(labels()).toEqual(['Try again']);
+    });
+
+    it('says at once when the chat is not there any more', async () => {
+      await place();
+      comvorSuggestions.read.mockRejectedValue(lost(404));
+      await pass(2000);
+      expect(view()).toBe('unsure');
+    });
+  });
+
+  // The computer slept, or the browser held the tab still.
+  describe('when nobody could look for a while', () => {
+    const UNSURE = "We can't tell if this was sent.";
+    const sleepAfter = async (minutes, start, name, edit) => {
+      await start();
+      await pass(4000);
+      reading(name, edit);
+      vi.setSystemTime(Date.now() + minutes * 60000);
+      await pass(2000);
+    };
+    const approved = by => {
+      const { messages } = store.state.chats[chatId];
+      store.commit('chat', {
+        id: chatId,
+        messages: [
+          ...messages,
+          {
+            ...message(OUTGOING),
+            content_attributes: { approved_by_user_id: by },
+          },
+        ],
+      });
+    };
+
+    it.each([2, 8.5])('says that it was sent, after %s', async minutes => {
+      await sleepAfter(minutes, place, 'none');
+      expect(wrapper.text()).not.toContain(UNSURE);
+      expect(news()).toBe('Sent.');
+    });
+
+    it('says so with its own message in the chat', async () => {
+      await place();
+      approved(1);
+      vi.setSystemTime(Date.now() + 5 * 60000);
+      reading('none');
+      await pass(2000);
+      expect(news()).toBe('Sent.');
+    });
+
+    it('cannot tell after more than nine minutes', async () => {
+      await sleepAfter(9.5, place, 'none');
+      expect(card().text()).toContain(UNSURE);
+    });
+
+    // comvor-api names only the last press.
+    it('cannot tell when a newer press was refused since', async () => {
+      await sleepAfter(3, place, 'notice_price_changed', data => {
+        data.notice.suggestion_id = 77;
+      });
+      expect(wrapper.text()).toContain(UNSURE);
+    });
+
+    it('cannot tell when a colleague sent something since', async () => {
+      await place();
+      approved(2);
+      vi.setSystemTime(Date.now() + 3 * 60000);
+      reading('none');
+      await pass(2000);
+      expect(card().text()).toContain(UNSURE);
+    });
+
+    it('cannot tell for another Send after 90 seconds', async () => {
+      const send = async () => {
+        await show('ready_reply');
+        reading('sending');
+        await click('Send');
+      };
+      await sleepAfter(2, send, 'none');
+      expect(card().text()).toContain(UNSURE);
+    });
   });
 
   describe('in a chat that was left meanwhile', () => {
