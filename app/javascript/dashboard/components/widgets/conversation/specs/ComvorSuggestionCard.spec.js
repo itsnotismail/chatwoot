@@ -274,7 +274,7 @@ describe('one example of every state', () => {
     ['ready_reply_close', ['Dismiss', 'Edit', 'Send']],
     ['ready_reply_with_actions', ['Dismiss', 'Edit', 'Send']],
     ['ready_reply_with_photo_and_buttons', ['Dismiss', 'Edit', 'Send']],
-    ['ready_order_summary', ['Dismiss', 'Send']],
+    ['ready_order_summary', ['Dismiss', 'Edit', 'Send']],
     ['ready_order_summary_after_refusal', ['Dismiss', 'Send']],
     ['ready_order', ['Dismiss', 'Send and place order']],
     ['ready_order_free_pickup', ['Dismiss', 'Send and place order']],
@@ -326,7 +326,7 @@ describe('one example of every state', () => {
 
   it('an order: the box, then the message with its marked pieces', async () => {
     await show('ready_order_payment_link');
-    expect(card().text()).toContain('The customer said yes.');
+    expect(card().text()).toContain('Mary said yes to this order at 10:14.');
     expect(card().text()).toContain('Then the customer gets:');
     const box = wrapper.find('[data-testid="suggestion-order"]').text();
     expect(box).toContain('Baby cot (white) × 1');
@@ -2284,9 +2284,10 @@ describe('in every state', () => {
   describe('lets every text of the customer or the AI choose its direction', () => {
     const MARK = 'ހ';
     const FIELDS =
-      /^(text|caption|label|options|sentence|based_on|name|variant|fulfilment|payment|title|message|content)$/;
+      /^(text|caption|label|options|sentence|based_on|said_yes|name|variant|fulfilment|payment|title|message|content)$/;
     const mark = (value, isText = false) => {
-      if (typeof value === 'string') return isText ? `${MARK}${value}` : value;
+      if (typeof value === 'string')
+        return isText && value ? `${MARK}${value}` : value;
       if (!value || typeof value !== 'object') return value;
       Object.keys(value).forEach(key => {
         value[key] = mark(value[key], isText || FIELDS.test(key));
