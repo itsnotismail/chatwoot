@@ -458,6 +458,7 @@
     "PLACING": "Placing the order…",
     "PLACING_SLOW": "This is taking longer than usual. Please don't place the order yourself.",
     "SENT": "Sent.",
+    "SENT_BY": "Sent by {name}",
     "DISMISS": "Dismiss",
     "EDIT": "Edit",
     "CANCEL": "Cancel",

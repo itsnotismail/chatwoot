@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { messageTimestamp } from 'shared/helpers/timeHelper';
 
+import ComvorApprovedBy from './ComvorApprovedBy.vue';
 import MessageStatus from './MessageStatus.vue';
 import Icon from 'next/icon/Icon.vue';
 import { useInbox } from 'dashboard/composables/useInbox';
@@ -132,7 +133,8 @@ const statusToShow = computed(() => {
 </script>
 
 <template>
-  <div class="text-xs flex items-center gap-1.5">
+  <div class="text-xs flex flex-wrap items-center gap-1.5">
+    <ComvorApprovedBy />
     <div class="inline">
       <time class="inline">{{ readableTime }}</time>
     </div>
