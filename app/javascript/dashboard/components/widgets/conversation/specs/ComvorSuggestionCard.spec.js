@@ -5225,6 +5225,105 @@ describe('what became of a press, beside what came after it', () => {
       });
     });
 
+    // Beside a Send that may have gone out, "nothing was sent" about the one
+    // before it makes a person answer twice.
+    describe('and the connection drops at the next Send', () => {
+      const FAILED = 'notice_action_failed';
+      const NOTHING = fixture(FAILED).notice.message;
+      const lost = Object.assign(new Error('lost'), { response: undefined });
+      const dropped = async ({
+        name = FAILED,
+        words,
+        isAccepted,
+        edit,
+      } = {}) => {
+        await pressThen('ready_reply', name, edit);
+        expect(lines()).toEqual([fixture(name).notice.message]);
+        if (words) {
+          await click('Edit');
+          await settled();
+          await input().setValue(words);
+        }
+        if (!isAccepted) comvorSuggestions.press.mockRejectedValueOnce(lost);
+        comvorSuggestions.read.mockRejectedValue(lost);
+        await click('Send');
+        await pass(30000);
+        expect(presses('send')).toHaveLength(2);
+      };
+
+      it.each([true, false])(
+        'is gone, accepted before that: %s',
+        async isAccepted => {
+          await dropped({ isAccepted });
+          expect(view()).toBe('failed');
+          expect(wrapper.text()).not.toContain(NOTHING);
+          reading('none');
+          await click('Try again');
+          await settled();
+          expect(wrapper.text()).not.toContain(NOTHING);
+        }
+      );
+
+      it('is there again when comvor-api never got the Send', async () => {
+        await dropped();
+        answers('ready_reply', FAILED);
+        await click('Try again');
+        await settled();
+        expect(view()).toBe('card');
+        expect(lines()).toEqual([NOTHING]);
+      });
+
+      it('is gone in Edit, and stays so when the edit is left', async () => {
+        await dropped({ words: 'My own words' });
+        expect(view()).toBe('edit');
+        expect(wrapper.text()).not.toContain(NOTHING);
+        await click('Move to reply box');
+        await settled();
+        expect(view()).toBe('unsure');
+        expect(wrapper.text()).not.toContain(NOTHING);
+        await click('Dismiss');
+        await settled();
+        expect(wrapper.text()).not.toContain(NOTHING);
+      });
+
+      it('is gone when the chat cannot be read any more', async () => {
+        await pressThen('ready_reply', FAILED);
+        await click('Edit');
+        await settled();
+        await input().setValue('My own words');
+        comvorSuggestions.read.mockRejectedValue(failure(404));
+        await click('Send');
+        await pass(2000);
+        expect(view()).toBe('edit');
+        expect(wrapper.text()).not.toContain(NOTHING);
+      });
+
+      it('is not added again by an answer that leaves the doubt', async () => {
+        await pressThen('ready_reply', FAILED);
+        comvorSuggestions.press.mockRejectedValueOnce(lost);
+        answers('none', FAILED);
+        await click('Send');
+        await click('Try again');
+        await settled();
+        expect(view()).toBe('unsure');
+        expect(wrapper.text()).not.toContain(NOTHING);
+      });
+
+      it('stays when an order was placed', async () => {
+        await dropped({ name: PLACED });
+        expect(view()).toBe('failed');
+        expect(lines()).toEqual([TEXT]);
+      });
+
+      it('stays when it is about the same suggestion', async () => {
+        const edit = data => {
+          data.suggestion.id = 41;
+        };
+        await dropped({ edit });
+        expect(lines()).toEqual([NOTHING]);
+      });
+    });
+
     it('takes over what comvor-api says later about the same press', async () => {
       const changed = 'notice_action_failed_order_maybe_told';
       await pressThen('writing');

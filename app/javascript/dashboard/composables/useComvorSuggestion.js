@@ -375,10 +375,15 @@ export function useComvorSuggestion({
     }
   };
 
-  const keepLine = (theirs, { notice, refusedId }) => {
+  // "Nothing was sent" is over with the next press, an order that was placed is not.
+  const dropLines = (theirs, exceptId) => {
     theirs.lines = theirs.lines.filter(
-      line => line.order_placed || line.suggestion_id === refusedId
+      line => line.order_placed || line.suggestion_id === exceptId
     );
+  };
+
+  const keepLine = (theirs, { notice, refusedId }) => {
+    dropLines(theirs, refusedId);
     if (!isAlwaysTold(notice) || isHidden(theirs, notice)) return;
     if (!pressed().includes(pressKey(theirs, refusedId))) return;
     const line = { ...notice, keptAt: Date.now() };
@@ -762,6 +767,16 @@ export function useComvorSuggestion({
   );
 
   const lines = computed(() => session.value?.lines || []);
+  // A Send that may have gone out. Beside it, "nothing was sent" about an earlier
+  // one would make a person answer twice.
+  const doubtfulId = computed(() => {
+    const { failure, press, unsure } = session.value || {};
+    const { isUnsure, id } = edit.value || {};
+    return (failure && press?.id) || unsure?.id || (isUnsure && id);
+  });
+  watch([doubtfulId, () => lines.value.length], ([id]) => {
+    if (id) dropLines(session.value, id);
+  });
   // What the card itself says. A kept line stands above it.
   const cardNotice = computed(() => {
     const { isLoaded, card } = session.value || {};
