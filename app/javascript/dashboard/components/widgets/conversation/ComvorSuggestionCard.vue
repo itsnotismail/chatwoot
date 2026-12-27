@@ -669,16 +669,17 @@ const announce = async text => {
 };
 
 // The customer's newest words stand at the end of the line about the yes. An
-// order goes with one press only if that end was in view for this suggestion.
-// Otherwise the first press goes there and reads the line out, for people who
-// cannot see it, and the second one sends.
+// order goes with one press only if that end was in view for this suggestion and
+// this text. Otherwise the first press goes there and reads the line out, for
+// people who cannot see it, and the second one sends.
+const yesKey = computed(() => `${drawn.value?.id}:${saidYes.value}`);
 const endOfYes = ref(null);
 const endSeenOf = ref(null);
 const endObserver = new IntersectionObserver(
   entries => {
     const { target, intersectionRatio } = entries.at(-1);
     if (target === endOfYes.value && intersectionRatio > 0.9) {
-      endSeenOf.value = drawn.value?.id;
+      endSeenOf.value = yesKey.value;
     }
   },
   { threshold: [0, 0.91, 1] }
@@ -694,12 +695,11 @@ watch(
 onBeforeUnmount(() => endObserver.disconnect());
 const sendWhenRead = () => {
   if (isSettling.value || !canSend.value) return;
-  const { id } = drawn.value;
-  if (!saidYes.value || endSeenOf.value === id) {
+  if (!saidYes.value || endSeenOf.value === yesKey.value) {
     send();
     return;
   }
-  endSeenOf.value = id;
+  endSeenOf.value = yesKey.value;
   // From the top, so that as much of the line as fits stands above its end.
   body.value.scrollTop = 0;
   endOfYes.value.scrollIntoView({ block: 'nearest' });
@@ -1059,7 +1059,7 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
                      person decides whether to place the order -->
                 <div
                   v-if="isOrder"
-                  :key="drawn.id"
+                  :key="yesKey"
                   dir="auto"
                   class="relative [overflow-wrap:anywhere]"
                   data-testid="suggestion-said-yes"

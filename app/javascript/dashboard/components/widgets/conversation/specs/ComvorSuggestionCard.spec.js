@@ -4475,6 +4475,42 @@ describe('an order whose line about the yes ends out of view', () => {
     expect(presses('send')).toHaveLength(1);
   });
 
+  it('holds a line that got longer under the same id', async () => {
+    await show('ready_order_with_words');
+    bring(true);
+    bring(false);
+    await showNext(41, suggestion => {
+      suggestion.said_yes += ' And: "stop please".';
+    });
+    await expectHeld();
+    await settled();
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+  });
+
+  it('looks again at a longer line that ends in view as well', async () => {
+    await show('ready_order_with_words');
+    bring(true);
+    await showNext(41, suggestion => {
+      suggestion.said_yes += ' And: "stop please".';
+    });
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it('is held for almost a second', async () => {
+    await show('ready_order_with_words');
+    await expectHeld();
+    await pass(700);
+    expect(button(PLACE).attributes('aria-disabled')).toBe('true');
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(0);
+    await pass(300);
+    await click(PLACE);
+    expect(presses('send')).toHaveLength(1);
+  });
+
   it('looks again for a new suggestion that ends in view as well', async () => {
     await show('ready_order_with_words');
     bring(true);
