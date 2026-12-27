@@ -5592,3 +5592,105 @@ describe('a customer who answers with a button', () => {
     expect(reads()).toBe(before);
   });
 });
+
+describe('an order that takes long', () => {
+  const SLOW =
+    "This is taking longer than usual. Please don't place the order yourself.";
+  const PLACING = 'Placing the order…';
+  const place = async () => {
+    await show('ready_order');
+    reading('sending_order');
+    await click('Send and place order');
+  };
+
+  it('gets a second line after a minute', async () => {
+    await place();
+    await pass(59000);
+    expect(card().text()).toBe(PLACING);
+    expect(news()).toBe(PLACING);
+    await pass(1500);
+    expect(card().text()).toContain(PLACING);
+    expect(wrapper.find('[data-testid="suggestion-more"]').text()).toBe(SLOW);
+    expect(news()).toBe(SLOW);
+    expect(labels()).toEqual([]);
+  });
+
+  // comvor-api ends the card after about seven minutes.
+  it('says so until the card ends, and is followed that long', async () => {
+    await place();
+    await pass(7 * 60000);
+    expect(view()).toBe('placing');
+    expect(card().text()).toContain(SLOW);
+    reading('none');
+    await pass(2000);
+    expect(view()).toBe('none');
+    expect(news()).toBe('Sent.');
+  });
+
+  it('does not wait forever', async () => {
+    await place();
+    await pass(11 * 60000);
+    expect(view()).toBe('failed');
+    expect(card().text()).not.toContain(SLOW);
+  });
+
+  it('only for an order: another Send is given up as before', async () => {
+    await show('ready_reply');
+    reading('sending');
+    await click('Send');
+    await pass(80000);
+    expect(wrapper.text()).not.toContain(SLOW);
+    await pass(20000);
+    expect(view()).toBe('failed');
+  });
+
+  it('counts from when this device first saw it', async () => {
+    await show('sending_order');
+    await pass(30000);
+    store.commit('select', otherChatId);
+    await pass(20000);
+    store.commit('select', chatId);
+    await settled();
+    expect(card().text()).toBe(PLACING);
+    await pass(10000);
+    expect(card().text()).toContain(SLOW);
+  });
+
+  it('says it at once when the page was loaded again', async () => {
+    await show('sending_order');
+    await pass(61000);
+    wrapper.unmount();
+    vi.resetModules();
+    const { default: Fresh } = await import('../ComvorSuggestionCard.vue');
+    wrapper = mount(Fresh, { global: { plugins: [store] } });
+    await settled();
+    expect(card().text()).toContain(SLOW);
+  });
+
+  it('starts over for a press after this one was given back', async () => {
+    await place();
+    await pass(61000);
+    expect(card().text()).toContain(SLOW);
+    reading('ready_order');
+    await pass(2000);
+    await settled();
+    expect(view()).toBe('card');
+    reading('sending_order');
+    await click('Send and place order');
+    await pass(30000);
+    expect(card().text()).toBe(PLACING);
+    await pass(31000);
+    expect(card().text()).toContain(SLOW);
+  });
+
+  it('works when the storage is full', async () => {
+    await show('ready_order');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    reading('sending_order');
+    await click('Send and place order');
+    await pass(61000);
+    expect(card().text()).toContain(SLOW);
+  });
+});

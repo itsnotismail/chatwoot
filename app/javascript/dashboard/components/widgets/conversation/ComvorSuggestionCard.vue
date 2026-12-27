@@ -114,6 +114,7 @@ const {
   linesAbove,
   question,
   isSending,
+  isSlow,
   isReplying,
   isEditLive,
   isSettling,
@@ -412,7 +413,11 @@ const line = computed(() => {
     case 'writing':
       return { text: t('COMVOR_SUGGESTION.WRITING'), isBusy: true };
     case 'placing':
-      return { text: t('COMVOR_SUGGESTION.PLACING'), isBusy: true };
+      return {
+        text: t('COMVOR_SUGGESTION.PLACING'),
+        more: isSlow.value ? t('COMVOR_SUGGESTION.PLACING_SLOW') : '',
+        isBusy: true,
+      };
     case 'folded':
       return {
         text: t('COMVOR_SUGGESTION.HIDDEN'),
@@ -779,7 +784,7 @@ const news = computed(() => {
       shown.value
     )
   ) {
-    return line.value.text;
+    return line.value.more || line.value.text;
   }
   return '';
 });
@@ -1003,11 +1008,16 @@ const MAIN = `${PRESS} ${NO_HOVER.solid} grow group-data-[wide]/suggestion:grow-
             class="size-4 shrink-0 text-n-iris-9"
             aria-hidden="true"
           />
-          <div class="min-w-0 flex-1 basis-48 py-1.5" dir="auto">
-            <strong v-if="line.title" class="font-semibold">
-              {{ line.title }}
-            </strong>
-            {{ line.text }}
+          <div class="min-w-0 flex-1 basis-48 py-1.5">
+            <div dir="auto">
+              <strong v-if="line.title" class="font-semibold">
+                {{ line.title }}
+              </strong>
+              {{ line.text }}
+            </div>
+            <div v-if="line.more" dir="auto" data-testid="suggestion-more">
+              {{ line.more }}
+            </div>
           </div>
           <div v-if="line.buttons?.length" class="ms-auto flex gap-1">
             <Button

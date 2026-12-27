@@ -456,6 +456,7 @@
     "WRITING": "Comvor is writing a reply…",
     "SENDING": "Sending…",
     "PLACING": "Placing the order…",
+    "PLACING_SLOW": "This is taking longer than usual. Please don't place the order yourself.",
     "SENT": "Sent.",
     "DISMISS": "Dismiss",
     "EDIT": "Edit",

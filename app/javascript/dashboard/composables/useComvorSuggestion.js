@@ -33,6 +33,8 @@ const WRITING_FOR = 150 * SECOND;
 // is for when it does not answer.
 const LATE_FOR = 10 * 60 * SECOND;
 const PRESS_POLL = 2 * SECOND;
+// An order can take minutes. This much later a second line says so.
+const SLOW_AFTER = 60 * SECOND;
 // Chatwoot tells the browser about a tap on a button before it tells
 // comvor-api, which cannot say that one is missing. So it is asked a few times.
 const TAP_TAKES = 15 * SECOND;
@@ -57,6 +59,9 @@ const HIDDEN_NOTICES = 'comvorHiddenNotices';
 // forgotten when it is left, and a phone loads the page again.
 const PRESSES = 'comvorPresses';
 const PRESSES_KEPT = 50;
+// The order that is on its way in each chat, and when this device first saw
+// that. In the tab, for a page that is loaded again meanwhile.
+const PLACINGS = 'comvorPlacings';
 // How long the line about a lost message is kept when nobody dismisses it.
 const LINE_FOR = 24 * 60 * 60 * SECOND;
 
@@ -88,6 +93,7 @@ emitter.on(CHATWOOT_RESET, () => {
   answeredAccounts.clear();
   pauses.clear();
   SessionStorage.remove(PRESSES);
+  SessionStorage.remove(PLACINGS);
 });
 
 const newSession = (accountId, conversationId) =>
@@ -184,6 +190,23 @@ const notePress = key => {
   );
 };
 
+const storedPlacings = () => SessionStorage.get(PLACINGS) || {};
+const placingSince = (theirs, id) => {
+  const key = keyOf(theirs);
+  const known = storedPlacings()[key];
+  if (known?.id === id) return known.at;
+  const placing = { id, at: Date.now() };
+  tryTo(() =>
+    SessionStorage.set(PLACINGS, { ...storedPlacings(), [key]: placing })
+  );
+  return placing.at;
+};
+const endPlacing = theirs => {
+  const key = keyOf(theirs);
+  const { [key]: ended, ...others } = storedPlacings();
+  if (ended) tryTo(() => SessionStorage.set(PLACINGS, others));
+};
+
 const noticeKey = ({ suggestion_id: id, code }) => `${id || 'unknown'}:${code}`;
 const isHidden = (theirs, notice) =>
   theirs.hiddenNotices.includes(noticeKey(notice)) ||
@@ -256,6 +279,7 @@ export function useComvorSuggestion({
   let pollTimer = null;
   let changeTimer = null;
   let settleTimer = null;
+  let slowTimer = null;
   let polledFor = '';
   let polledSince = 0;
 
@@ -413,6 +437,7 @@ export function useComvorSuggestion({
       theirs.edit.notice = card.notice;
     }
     if (theirs.edit) theirs.edit.isCutOff = false;
+    if (card.state !== 'sending') endPlacing(theirs);
     keepLine(theirs, card);
     if (theirs.sent && isCurrent(theirs)) tellSent(theirs);
     theirs.card = card;
@@ -456,8 +481,11 @@ export function useComvorSuggestion({
       polledSince = Date.now();
     }
 
+    const isOrder = (theirs.press || suggestion)?.kind === 'order';
     const pollFor =
-      (sendingId && PRESS_FOR) || (state === 'none' && Infinity) || WRITING_FOR;
+      (sendingId && (isOrder ? LATE_FOR : PRESS_FOR)) ||
+      (state === 'none' && Infinity) ||
+      WRITING_FOR;
     if (Date.now() - polledSince + delay > pollFor) {
       theirs.isExpired = true;
       if (sendingId) theirs.failure = 'UNREACHABLE';
@@ -763,6 +791,7 @@ export function useComvorSuggestion({
     document.removeEventListener('visibilitychange', onVisibilityChange);
     emitter.off(CHATWOOT_RESET, close);
     clearTimeout(settleTimer);
+    clearTimeout(slowTimer);
     close();
   });
 
@@ -840,6 +869,29 @@ export function useComvorSuggestion({
     if (state === 'writing' && !current.isExpired) return 'writing';
     return alone.value;
   });
+
+  const isSlow = ref(false);
+  const placingId = computed(() =>
+    view.value === 'placing'
+      ? session.value.press?.id || suggestion.value.id
+      : null
+  );
+  watch(
+    [session, placingId],
+    ([theirs, id]) => {
+      clearTimeout(slowTimer);
+      const left = id
+        ? placingSince(theirs, id) + SLOW_AFTER - Date.now()
+        : Infinity;
+      isSlow.value = left <= 0;
+      if (!id || isSlow.value) return;
+      slowTimer = setTimeout(() => {
+        isSlow.value = true;
+      }, left);
+    },
+    { immediate: true }
+  );
+
   const notice = computed(
     () =>
       cardNotice.value || (view.value === 'notice' ? lines.value.at(-1) : null)
@@ -1069,6 +1121,7 @@ export function useComvorSuggestion({
     linesAbove,
     question,
     isSending,
+    isSlow,
     isReplying,
     isEditLive,
     isSettling,
