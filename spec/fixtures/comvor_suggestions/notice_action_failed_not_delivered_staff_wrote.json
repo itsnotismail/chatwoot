@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "action_failed",
+    "title": "",
+    "message": "The customer did not get this message. A colleague has written since.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

@@ -58,7 +58,22 @@ module Custom::Conversation
     super
   end
 
+  # Upstream marks the customer as waiting from now on whenever nobody is
+  # recorded as waiting. After a person's answer (from the phone app, say) that
+  # put an answered chat under Unattended. The last two lines repeat upstream's.
+  def bot_handoff!
+    return super unless waiting_since.blank? && answered_by_person?
+
+    open!
+    dispatcher_dispatch(Events::Types::CONVERSATION_BOT_HANDOFF)
+  end
+
   private
+
+  # Private notes and activity lines are not part of what the customer sees.
+  def answered_by_person?
+    messages.chat.last&.send(:human_response?) || false
+  end
 
   def run_auto_assignment
     super unless @takeover_commit_callbacks_deferred

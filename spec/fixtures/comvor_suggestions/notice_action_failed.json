@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "action_failed",
+    "title": "",
+    "message": "Something went wrong and nothing was sent. Please reply yourself.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

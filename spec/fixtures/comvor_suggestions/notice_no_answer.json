@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "no_answer",
+    "title": "",
+    "message": "Comvor has no good answer for this (not in your list or notes). Please reply yourself.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

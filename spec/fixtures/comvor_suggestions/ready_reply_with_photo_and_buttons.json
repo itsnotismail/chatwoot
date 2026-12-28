@@ -1,0 +1,38 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "reply",
+    "editable": true,
+    "text": "Yes, Mary, we have it in white. It is MVR 350, and a mattress that fits is MVR 70.",
+    "customer_gets": [
+      {
+        "type": "photo",
+        "url": "https://example.com/photos/baby-cot-white.jpg",
+        "caption": "",
+        "label": "Baby cot (white)"
+      },
+      {
+        "type": "text",
+        "text": "Yes, Mary, we have it in white. It is MVR 350, and a mattress that fits is MVR 70.",
+        "locked": false
+      },
+      {
+        "type": "buttons",
+        "options": [
+          "Cot only",
+          "Cot and mattress"
+        ]
+      }
+    ],
+    "actions": [],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "product list, Baby cot (white) MVR 350, Mattress MVR 70",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

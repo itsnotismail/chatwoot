@@ -7,6 +7,7 @@ import { useSnakeCase } from 'dashboard/composables/useTransformKeys';
 
 // components
 import ReplyBox from './ReplyBox.vue';
+import ComvorSuggestionCard from './ComvorSuggestionCard.vue'; // Comvor
 import MessageList from 'next/message/MessageList.vue';
 import ConversationLabelSuggestion from './conversation/LabelSuggestion.vue';
 import Banner from 'dashboard/components/ui/Banner.vue';
@@ -40,6 +41,7 @@ export default {
   components: {
     MessageList,
     ReplyBox,
+    ComvorSuggestionCard,
     Banner,
     ConversationLabelSuggestion,
     Spinner,
@@ -499,7 +501,7 @@ export default {
       </template>
     </MessageList>
     <div
-      class="flex relative flex-col"
+      class="flex relative flex-col has-[[data-comvor-suggestion=message]]:max-h-[max(100%-4rem,25rem)] has-[[data-comvor-suggestion=order]]:max-h-[calc(100%-1rem)] [@media(max-height:860px)]:has-[[data-comvor-tall]]:max-h-[calc(100%-1rem)] [@media(max-height:860px)]:has-[[data-comvor-tall]]:overflow-y-auto"
       :class="{
         'modal-mask': isPopOutReplyBox,
         'bg-n-surface-1': !isPopOutReplyBox,
@@ -520,6 +522,8 @@ export default {
           />
         </div>
       </div>
+      <!-- Comvor: the AI's suggested reply (custom/UPSTREAM_EDITS.md) -->
+      <ComvorSuggestionCard v-if="!isPopOutReplyBox" />
       <ReplyBox
         :pop-out-reply-box="isPopOutReplyBox"
         @update:pop-out-reply-box="isPopOutReplyBox = $event"

@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "fee_quote_needed",
+    "title": "No order was placed and nothing was sent.",
+    "message": "This delivery needs a fee quote, which suggestions can't do yet. Please arrange this delivery with the customer yourself.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

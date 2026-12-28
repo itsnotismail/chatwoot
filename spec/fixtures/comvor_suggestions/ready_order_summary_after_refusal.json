@@ -1,0 +1,65 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 42,
+    "kind": "order_summary",
+    "editable": false,
+    "text": "",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "Baby cot (white) × 1, MVR 380\nMattress × 1, MVR 70\nDelivery, Hithadhoo, MVR 30\nPay: bank transfer\nTotal: MVR 480",
+        "locked": true,
+        "order_box": true
+      },
+      {
+        "type": "text",
+        "text": "Shall I place this order?",
+        "locked": true
+      },
+      {
+        "type": "buttons",
+        "options": [
+          "Confirm"
+        ]
+      }
+    ],
+    "actions": [],
+    "order": {
+      "lines": [
+        {
+          "name": "Baby cot",
+          "variant": "white",
+          "quantity": 1,
+          "unit_minor": 38000,
+          "line_minor": 38000
+        },
+        {
+          "name": "Mattress",
+          "variant": "",
+          "quantity": 1,
+          "unit_minor": 7000,
+          "line_minor": 7000
+        }
+      ],
+      "fulfilment": "Delivery, Hithadhoo",
+      "fee_minor": 3000,
+      "payment": "bank transfer",
+      "total_minor": 48000,
+      "currency": "MVR",
+      "payment_link": false
+    },
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "product list, Baby cot (white) MVR 380, Mattress MVR 70. Notes, Delivery MVR 30",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": {
+    "code": "price_changed",
+    "title": "No order was placed and nothing was sent.",
+    "message": "Baby cot is now MVR 380 (was 350).",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

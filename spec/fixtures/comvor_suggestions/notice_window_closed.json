@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "window_closed",
+    "title": "",
+    "message": "WhatsApp only allows replies within 24 hours of the customer's last message, so nothing can be sent now.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

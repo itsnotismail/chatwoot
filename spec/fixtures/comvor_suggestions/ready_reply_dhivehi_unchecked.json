@@ -1,0 +1,25 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "reply",
+    "editable": true,
+    "text": "މެރީ، ބޯކޮށުމުގެ އަގަކީ MVR 150. އަޅުގަނޑުމެން ހުޅުވިފައި ހުންނާނީ 09:00 އިން 18:00 އަށް، ހުކުރު ދުވަސް ފިޔަވައި ކޮންމެ ދުވަހަކު.",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "މެރީ، ބޯކޮށުމުގެ އަގަކީ MVR 150. އަޅުގަނޑުމެން ހުޅުވިފައި ހުންނާނީ 09:00 އިން 18:00 އަށް، ހުކުރު ދުވަސް ފިޔަވައި ކޮންމެ ދުވަހަކު.",
+        "locked": false
+      }
+    ],
+    "actions": [],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "your notes, Haircut prices and Opening hours",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

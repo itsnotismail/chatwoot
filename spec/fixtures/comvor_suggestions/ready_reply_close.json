@@ -1,0 +1,33 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "reply",
+    "editable": true,
+    "text": "You're welcome, Mary. Have a nice day!",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "You're welcome, Mary. Have a nice day!",
+        "locked": false
+      }
+    ],
+    "actions": [
+      {
+        "kind": "close",
+        "picked": true,
+        "line": "Send will also close this chat",
+        "edit_label": "Close this chat",
+        "sentence": ""
+      }
+    ],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "Mary said goodbye",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

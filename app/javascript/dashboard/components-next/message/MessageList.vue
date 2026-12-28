@@ -119,6 +119,12 @@ const shouldGroupWithNext = (index, searchList) => {
 
   if (currentMessageType !== nextMessageType) return false;
 
+  // Comvor: only the last message of a group says who approved it.
+  const isSameApprover =
+    current.contentAttributes?.approvedByUserId ===
+    next.contentAttributes?.approvedByUserId;
+  if (!isSameApprover) return false;
+
   // Check if messages are in the same minute by rounding down to nearest minute
   return Math.floor(next.createdAt / 60) === Math.floor(current.createdAt / 60);
 };

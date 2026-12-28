@@ -1,0 +1,25 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "reply",
+    "editable": true,
+    "text": "Hi Mary, yes, we have the white baby cot in stock. It is MVR 350. The cot is 120 cm long and 60 cm wide, and the side comes down so you can reach in easily.\n\nThe mattress is sold separately for MVR 70. It fits this cot exactly, and the cover comes off for washing.\n\nWe deliver to Hithadhoo for MVR 30, usually the next day. You can also pick it up from us any day except Friday, between 09:00 and 18:00.\n\nWould you like the cot on its own, or with the mattress?",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "Hi Mary, yes, we have the white baby cot in stock. It is MVR 350. The cot is 120 cm long and 60 cm wide, and the side comes down so you can reach in easily.\n\nThe mattress is sold separately for MVR 70. It fits this cot exactly, and the cover comes off for washing.\n\nWe deliver to Hithadhoo for MVR 30, usually the next day. You can also pick it up from us any day except Friday, between 09:00 and 18:00.\n\nWould you like the cot on its own, or with the mattress?",
+        "locked": false
+      }
+    ],
+    "actions": [],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "product list, Baby cot (white) MVR 350, Mattress MVR 70. Notes, Delivery and pickup",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}
