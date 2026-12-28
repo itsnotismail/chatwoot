@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "action_failed",
+    "title": "",
+    "message": "The customer may not have got this message. Please check the chat and reply yourself if it is missing.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

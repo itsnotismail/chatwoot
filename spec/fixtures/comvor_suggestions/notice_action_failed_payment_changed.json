@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "action_failed",
+    "title": "",
+    "message": "How to pay for this order has changed, so nothing was sent. Please check the new suggestion.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

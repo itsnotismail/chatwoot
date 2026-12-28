@@ -14,6 +14,15 @@ Rails.application.routes.prepend do
     patch 'saml_settings', to: 'comvor/saml_settings#update', as: :comvor_patch_saml_settings
     put 'saml_settings', to: 'comvor/saml_settings#update', as: :comvor_put_saml_settings
     delete 'saml_settings', to: 'comvor/saml_settings#destroy', as: :comvor_destroy_saml_settings
+
+    # The dashboard's suggestion card, passed on to comvor-api.
+    scope 'conversations/:conversation_id', constraints: { conversation_id: /\d+/, id: /\d+/ } do
+      get 'suggestion', to: 'comvor/reply_suggestions#show', as: :comvor_reply_suggestion
+      post 'suggestions/:id/send', to: 'comvor/reply_suggestions#deliver', as: :comvor_send_reply_suggestion
+      post 'suggestions/:id/dismiss', to: 'comvor/reply_suggestions#dismiss', as: :comvor_dismiss_reply_suggestion
+      post 'suggestions/:id/reason', to: 'comvor/reply_suggestions#reason', as: :comvor_reply_suggestion_reason
+      post 'suggestions/:id/note', to: 'comvor/reply_suggestions#note', as: :comvor_reply_suggestion_note
+    end
   end
 
   # The portal's calls into the fork. Deliberately outside `namespace :api`, so

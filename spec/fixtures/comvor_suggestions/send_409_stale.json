@@ -1,0 +1,12 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "customer_wrote_again",
+    "title": "",
+    "message": "The customer wrote again. A new suggestion is on its way.",
+    "suggestion_id": 41
+  },
+  "can_save_note": false,
+  "poll_after_ms": 2000
+}

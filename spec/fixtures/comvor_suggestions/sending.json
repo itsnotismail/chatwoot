@@ -1,0 +1,25 @@
+{
+  "state": "sending",
+  "suggestion": {
+    "id": 41,
+    "kind": "reply",
+    "editable": true,
+    "text": "Hi Mary, a haircut is MVR 150. We are open 09:00 to 18:00, every day except Friday.",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "Hi Mary, a haircut is MVR 150. We are open 09:00 to 18:00, every day except Friday.",
+        "locked": false
+      }
+    ],
+    "actions": [],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "your notes, Haircut prices and Opening hours",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 2000
+}

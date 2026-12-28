@@ -1,0 +1,40 @@
+{
+  "state": "ready",
+  "suggestion": {
+    "id": 41,
+    "kind": "reply",
+    "editable": true,
+    "text": "Sorry about that, Mary.",
+    "customer_gets": [
+      {
+        "type": "text",
+        "text": "Sorry about that, Mary. I'm passing you to our team. They'll reply here soon.",
+        "locked": false
+      }
+    ],
+    "actions": [
+      {
+        "kind": "handover",
+        "picked": true,
+        "line": "Send will also hand this to the team",
+        "edit_label": "Hand this to the team",
+        "sentence": "I'm passing you to our team. They'll reply here soon."
+      },
+      {
+        "kind": "close",
+        "picked": true,
+        "line": "Send will also close this chat",
+        "edit_label": "Close this chat",
+        "sentence": ""
+      }
+    ],
+    "order": null,
+    "main_button": "Send",
+    "can_reply": true,
+    "based_on": "the team always handles refunds",
+    "created_at": "2026-12-26T10:00:00Z"
+  },
+  "notice": null,
+  "can_save_note": false,
+  "poll_after_ms": 0
+}

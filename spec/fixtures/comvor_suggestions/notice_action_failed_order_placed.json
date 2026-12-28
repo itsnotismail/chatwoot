@@ -1,0 +1,13 @@
+{
+  "state": "notice",
+  "suggestion": null,
+  "notice": {
+    "code": "action_failed",
+    "title": "",
+    "message": "Order 261227-K7QF was placed, but the customer did not get the message. Please tell them.",
+    "suggestion_id": 41,
+    "order_placed": true
+  },
+  "can_save_note": false,
+  "poll_after_ms": 0
+}
