@@ -40,3 +40,5 @@ class Webhooks::InstagramController < ActionController::API
       token == GlobalConfigService.load('INSTAGRAM_VERIFY_TOKEN', '')
   end
 end
+
+Webhooks::InstagramController.prepend_mod_with('Webhooks::InstagramController')

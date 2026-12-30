@@ -31,3 +31,5 @@ class Webhooks::WhatsappController < ActionController::API
     inactive_numbers_array.include?(phone_number)
   end
 end
+
+Webhooks::WhatsappController.prepend_mod_with('Webhooks::WhatsappController')
