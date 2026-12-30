@@ -37,6 +37,11 @@ One line `let through, but not checked` means that the check failed after the an
 
 One request may carry up to 1,000 events by Meta's documentation. The Instagram check looks up all their channels in two queries, however many there are. If any of them is for a kind that is `on` and the signature is wrong, the whole request is refused.
 
+### Limits
+
+- An unsigned event for an id without a channel is queued, and the job drops it. If that channel is created while the event still waits in the queue, the event reaches it.
+- While the database hangs, each check after the answer keeps its web thread until the query times out. Events are not lost, but answers get slow.
+
 ## Switching on
 
 1. Set `report` and deploy.
