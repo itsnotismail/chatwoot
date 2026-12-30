@@ -2,7 +2,7 @@
 
 Code: `custom/lib/comvor/meta_signature.rb`, used by `custom/app/controllers/custom/webhooks/` (hooks in `custom/UPSTREAM_EDITS.md`, section 2).
 
-Meta signs each event: `X-Hub-Signature-256` is `sha256=` and the HMAC-SHA256 of the raw body, with the secret of the subscribed app. The check runs on the raw bytes, before anything is queued.
+Meta signs each event: `X-Hub-Signature-256` is `sha256=` and the HMAC-SHA256 of the raw body, with the secret of the subscribed app. The check runs on the raw bytes.
 
 ## Settings
 
@@ -17,9 +17,25 @@ Environment variables of the web role, each `off` (default), `report` or `on`. A
 
 The secrets are the ones in Super Admin, App Config. A row there wins over the environment variable of the same name.
 
-- `report`: every event goes through. One line per event and channel says what would happen.
+- `report`: every event goes through. One line per request and channel says what would happen.
 - `on`: a wrong or missing signature gets 401. If the check itself fails, the answer is 500. Meta sends again after both.
 - No known secret: let through and logged, in every position.
+- An event signed by one of our apps is never refused, whatever else happens.
+
+### Order, also with mixed positions
+
+The two Instagram kinds share one address, and so do the two WhatsApp kinds. Which kind an event is for is known only after a look into the database. So the stricter position decides the order for both:
+
+| Behind the address | Signed by our app | Not signed by our app |
+|---|---|---|
+| nothing `on` | queue, answer 200, then check and log | the same |
+| at least one `on` | queue, answer 200, then look up the channels and log | look up the channels, then refuse, or log and queue |
+
+Only the last field can cost an event anything. A kind that is `off` or `report` is not refused there, but it waits for the lookup, and it gets the 500 too if the lookup fails. For an event nobody can read, both kinds count.
+
+One line `let through, but not checked` means that the check failed after the answer. The event itself is in.
+
+One request may carry up to 1,000 events by Meta's documentation. The Instagram check looks up all their channels in two queries, however many there are. If any of them is for a kind that is `on` and the signature is wrong, the whole request is refused.
 
 ## Switching on
 

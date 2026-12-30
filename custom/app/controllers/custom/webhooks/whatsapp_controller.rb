@@ -4,9 +4,8 @@
 # (Comvor::MetaSignature).
 module Custom::Webhooks::WhatsappController
   def process_payload
-    return head(:unauthorized) if Comvor::MetaSignature.refuse?(request, %i[whatsapp_embedded whatsapp_manual]) { signed_channels }
-
-    super
+    refused = Comvor::MetaSignature.guard(request, %i[whatsapp_embedded whatsapp_manual], method(:signed_channels)) { super }
+    head(:unauthorized) if refused
   end
 
   private

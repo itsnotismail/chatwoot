@@ -20,14 +20,26 @@ RSpec.describe 'Comvor: signature of Meta webhooks', type: :request do
     "sha256=#{OpenSSL::HMAC.hexdigest('SHA256', secret, body)}"
   end
 
-  def deliver(path, body, signature = nil)
-    headers = { 'CONTENT_TYPE' => 'application/json' }
+  # `after_reply` collects what Puma would run after sending the answer. Without
+  # it the test request behaves like a server that does not know this.
+  def deliver(path, body, signature = nil, after_reply: nil)
+    headers = { 'CONTENT_TYPE' => 'application/json', 'rack.after_reply' => after_reply }.compact
     headers['HTTP_X_HUB_SIGNATURE_256'] = signature if signature
     with_modified_env(settings) { post path, params: body, headers: headers }
   end
 
+  def run(callbacks)
+    with_modified_env(settings) { callbacks.each(&:call) }
+  end
+
   def log_lines(level)
     logged[level].grep(/META_SIGNATURE/)
+  end
+
+  def let_the_lookup_fail
+    [[Channel::Instagram, :where], [Channel::Whatsapp, :find_by]].each do |model, method|
+      allow(model).to receive(method).and_raise(ActiveRecord::QueryCanceled)
+    end
   end
 
   shared_examples 'a signed webhook' do |kind:, setting:, secret:|
@@ -84,6 +96,21 @@ RSpec.describe 'Comvor: signature of Meta webhooks', type: :request do
         end
       end
 
+      it 'does not wait for the database to take a signed event' do
+        after_reply = []
+        let_the_lookup_fail
+        expect { deliver(path, body, sign(body, secret), after_reply: after_reply) }.to have_enqueued_job(job)
+        expect(response).to have_http_status(:ok)
+        expect { run(after_reply) }.not_to raise_error
+      end
+
+      it 'answers 500 when it cannot find out who an unsigned event is for, so that Meta sends again' do
+        let_the_lookup_fail
+        expect { deliver(path, body, sign(body, 'guess')) }.not_to have_enqueued_job
+        expect(response).to have_http_status(:internal_server_error)
+        expect(log_lines(:warn)).to be_empty
+      end
+
       context 'without a known secret' do
         let(:settings) { positions }
 
@@ -107,6 +134,31 @@ RSpec.describe 'Comvor: signature of Meta webhooks', type: :request do
       it 'says which app signed a good event' do
         deliver(path, body, sign(body, secret))
         expect(log_lines(:info)).to contain_exactly(a_string_including('result=ok signer=', 'outcome=let_through'))
+      end
+
+      it 'has queued the event and answered before it checks' do
+        after_reply = []
+        expect { deliver(path, body, sign(body, 'guess'), after_reply: after_reply) }.to have_enqueued_job(job)
+        expect(response).to have_http_status(:ok)
+        expect(log_lines(:warn)).to be_empty
+
+        run(after_reply)
+        expect(log_lines(:warn)).to contain_exactly(a_string_including("channel=#{channel.id}", 'outcome=would_refuse'))
+      end
+
+      it 'has queued the event before it checks on a server without that step' do
+        # like Rack::Timeout's, no StandardError, so nothing here rescues it
+        allow(OpenSSL::HMAC).to receive(:hexdigest).and_raise(Class.new(Exception)) # rubocop:disable Lint/InheritException
+        expect { deliver(path, body, 'sha256=x') }.to have_enqueued_job(job)
+      end
+
+      it 'lets the event through when the lookup fails, and says that it was not checked' do
+        allow(Rails.logger).to receive(:error)
+        let_the_lookup_fail
+        expect { deliver(path, body, 'sha256=x') }.to have_enqueued_job(job)
+        expect(response).to have_http_status(:ok)
+        expect(log_lines(:warn)).to be_empty
+        expect(Rails.logger).to have_received(:error).with(a_string_including('not checked', 'QueryCanceled'))
       end
 
       it 'lets the event through when the check itself fails' do
@@ -164,6 +216,32 @@ RSpec.describe 'Comvor: signature of Meta webhooks', type: :request do
         expect(response).to have_http_status(:unauthorized)
       end
 
+      it 'finds the channel wherever the job finds it' do
+        settings[:COMVOR_META_SIGNATURE_INSTAGRAM_LOGIN] = 'on'
+        event = entry(channel.instagram_id)[:messaging].first
+        other = entry('unknown')[:messaging].first
+        echo = { sender: { id: 'ig-login' }, recipient: { id: 'customer' }, message: { mid: 'm1', text: 'hello', is_echo: true } }
+        [{ standby: [event] }, { messaging: [other, event] }, { messaging: [echo] }].each do |part|
+          expect { deliver(path, { object: 'instagram', entry: [part] }.to_json) }.not_to have_enqueued_job
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      it 'refuses an id that is not one' do
+        settings[:COMVOR_META_SIGNATURE_INSTAGRAM_LOGIN] = 'on'
+        [['ig-login'], { x: 1 }, nil].each do |id|
+          expect { deliver(path, event_body(id)) }.not_to have_enqueued_job
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      it 'counts for the direct login alone when a page has the same account, as in the job' do
+        create(:channel_instagram_fb_page, instagram_id: 'ig-login')
+        settings[:COMVOR_META_SIGNATURE_INSTAGRAM_PAGE] = 'on'
+        expect { deliver(path, body) }.to have_enqueued_job(job)
+        expect(response).to have_http_status(:ok)
+      end
+
       it "checks Meta's test event, which upstream stores in the newest channel" do
         settings[:COMVOR_META_SIGNATURE_INSTAGRAM_LOGIN] = 'on'
         test_body = { object: 'instagram', entry: [{ id: '0', changes: [{ field: 'messages', value: {} }] }] }.to_json
@@ -183,12 +261,48 @@ RSpec.describe 'Comvor: signature of Meta webhooks', type: :request do
         expect(response).to have_http_status(:ok)
       end
 
+      it 'keeps to its own position, report, next to a direct login that is on' do
+        settings[:COMVOR_META_SIGNATURE_INSTAGRAM_LOGIN] = 'on'
+        settings[:COMVOR_META_SIGNATURE_INSTAGRAM_PAGE] = 'report'
+        expect { deliver(path, body) }.to have_enqueued_job(job)
+        expect(log_lines(:warn)).to contain_exactly(a_string_including('kind=instagram_page', 'position=report', 'outcome=would_refuse'))
+      end
+
       it 'refuses an unsigned event that also carries one for a stricter kind' do
         login_channel
         settings[:COMVOR_META_SIGNATURE_INSTAGRAM_LOGIN] = 'on'
         channel
         expect { deliver(path, event_body('ig-page', 'ig-login')) }.not_to have_enqueued_job
         expect(response).to have_http_status(:unauthorized)
+      end
+
+      describe 'a full batch of 1,000 events' do
+        let(:strangers) { (1..999).map { |number| "u#{number}" } }
+
+        before do
+          login_channel
+          channel
+          settings[:COMVOR_META_SIGNATURE_INSTAGRAM_LOGIN] = 'on'
+        end
+
+        def lookups(&)
+          count = 0
+          counter = ->(*, payload) { count += 1 if payload[:sql].match?(/FROM "channel_(instagram|facebook_pages)"/) }
+          ActiveSupport::Notifications.subscribed(counter, 'sql.active_record', &)
+          count
+        end
+
+        it 'does not count for a kind it has no event for' do
+          batch = event_body(*strangers, 'ig-page')
+          expect { deliver(path, batch, sign(batch, 'secret-we-do-not-know')) }.to have_enqueued_job(job)
+          expect(response).to have_http_status(:ok)
+        end
+
+        it 'is refused for its last event, after one lookup for each kind' do
+          batch = event_body(*strangers, 'ig-login')
+          expect(lookups { deliver(path, batch) }).to eq(2)
+          expect(response).to have_http_status(:unauthorized)
+        end
       end
 
       it 'refuses an unsigned event with a part that cannot be read' do
@@ -244,6 +358,15 @@ RSpec.describe 'Comvor: signature of Meta webhooks', type: :request do
       it "lets the signature of the merchant's own app through, since we cannot check it" do
         expect { deliver(path, body, sign(body, 'merchant-secret')) }.to have_enqueued_job(job)
         expect(log_lines(:warn)).to contain_exactly(a_string_including('kind=whatsapp_manual', 'result=no_secret', 'outcome=let_through'))
+      end
+
+      it 'does not call it wrong when the lookup fails and the other kind is on' do
+        settings[:COMVOR_META_SIGNATURE_WHATSAPP_EMBEDDED] = 'on'
+        body
+        let_the_lookup_fail
+        expect { deliver(path, body, sign(body, 'merchant-secret')) }.not_to have_enqueued_job
+        expect(response).to have_http_status(:internal_server_error)
+        expect(log_lines(:warn)).to be_empty
       end
 
       it 'sees when our own app signed' do
