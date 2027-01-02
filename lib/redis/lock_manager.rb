@@ -61,3 +61,5 @@ class Redis::LockManager
     Redis::Alfred.exists?(key)
   end
 end
+
+Redis::LockManager.prepend_mod_with('Redis::LockManager')
