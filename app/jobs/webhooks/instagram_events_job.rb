@@ -131,6 +131,8 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
   end
 end
 
+Webhooks::InstagramEventsJob.prepend_mod_with('Webhooks::InstagramEventsJob')
+
 # Actual response from Instagram webhook (both via Facebook page and Instagram direct)
 # [
 #   {

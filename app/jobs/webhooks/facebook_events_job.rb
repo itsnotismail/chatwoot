@@ -15,3 +15,5 @@ class Webhooks::FacebookEventsJob < MutexApplicationJob
     ::Integrations::Facebook::MessageCreator.new(response).perform
   end
 end
+
+Webhooks::FacebookEventsJob.prepend_mod_with('Webhooks::FacebookEventsJob')
