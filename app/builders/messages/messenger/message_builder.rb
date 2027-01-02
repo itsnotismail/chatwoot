@@ -131,3 +131,5 @@ class Messages::Messenger::MessageBuilder
     [:template, :unsupported_type, :ephemeral].include? attachment_type.to_sym
   end
 end
+
+Messages::Messenger::MessageBuilder.prepend_mod_with('Messages::Messenger::MessageBuilder')
